@@ -1024,12 +1024,13 @@
             <div class="field"><label for="e-ssf">ประกันสังคม (฿)</label><input type="number" min="0" id="e-ssf" class="input" placeholder="0"/></div>
             <div class="field"><label for="e-pf">กองทุนฯ (%)</label><input type="number" min="0" max="100" step="0.1" id="e-pf" class="input" placeholder="0"/></div>
             <div class="field"><label for="e-annlv">สิทธิ์ลาพักผ่อน (วัน/ปี)</label><input type="number" min="0" id="e-annlv" class="input" placeholder="0"/></div>
-            <div class="field" id="e-password-field"><label for="e-password">รหัสผ่านเริ่มต้น</label><input type="text" id="e-password" class="input" placeholder="เว้นว่าง = ให้พนักงานตั้งเอง" autocomplete="off"/></div>
+            <div class="field" id="e-password-field"><label for="e-password">รหัสผ่านเริ่มต้น</label><input type="text" id="e-password" class="input" placeholder="เว้นว่าง = ออกรหัส 6 หลักให้พนักงานตั้งเอง" autocomplete="off"/></div>
           </div>
           <div class="form-actions">
             <button class="btn btn-primary" data-act="emp-save" id="emp-submit">เพิ่มพนักงาน</button>
             <button class="btn btn-secondary" data-act="emp-cancel">ล้าง</button>
           </div>
+          <div id="e-sal-hist" class="hidden" style="margin-top:24px"></div>
         </div>
       </div>
     </div>
@@ -1339,7 +1340,7 @@ function dialog({title, text = '', html = '', confirmText = 'ตกลง', canc
     root.innerHTML = `<div class="sheet dialog" role="dialog" aria-modal="true" aria-labelledby="dlg-title">
       <h3 class="t-tagline" id="dlg-title">${esc(title)}</h3>
       ${text ? `<p class="muted">${esc(text)}</p>` : ''}${html}
-      ${input ? `<input class="input ${input.cls || ''}" id="dlg-input" type="${input.type || 'text'}" placeholder="${esc(input.placeholder || '')}" autocomplete="off"/><p class="err-text hidden" id="dlg-err"></p>` : ''}
+      ${input ? `<input class="input ${input.cls || ''}" id="dlg-input" type="${input.type || 'text'}" placeholder="${esc(input.placeholder || '')}" value="${esc(input.value || '')}" autocomplete="off"/><p class="err-text hidden" id="dlg-err"></p>` : ''}
       <div class="dialog-actions">
         ${cancelText ? `<button class="btn btn-secondary" data-dlg="cancel">${esc(cancelText)}</button>` : ''}
         <button class="btn ${danger ? 'btn-danger' : 'btn-primary'}" data-dlg="ok">${esc(confirmText)}</button>
@@ -1591,7 +1592,7 @@ async function startSession(token){
   // The dashboard request runs in parallel with bootstrap instead of waiting for it (Apps Script serves both at once)
   if ((store.get('ot_page') || 'dashboard') === 'dashboard') prefetchView(store.get('ot_dash_mode') === 'year' ? 'getYearSummary' : 'getDashboard', [store.get('ot_dash_mode') === 'year' ? new Date().getFullYear() : 0]);
   const b = await api('fetchBootstrap');
-  Object.assign(S, {emp:b.emp, settings:b.settings, ot:b.ot, leave:b.leave, holidays:b.holidays, pendingCount:b.pendingCount || 0, otStale:false, keptFrom:b.keptFrom || new Date().getFullYear() - 2, attCal:{}, attTarget:null});
+  Object.assign(S, {emp:b.emp, settings:b.settings, ot:b.ot, leave:b.leave, holidays:b.holidays, salaryHistory:b.salaryHistory || [], pendingCount:b.pendingCount || 0, otStale:false, keptFrom:b.keptFrom || new Date().getFullYear() - 2, attCal:{}, attTarget:null});
   showA2HSHint();
   showLegacyBanner(b.legacyCount || 0);
   renderNetPill();
@@ -1655,25 +1656,27 @@ async function doRegister(){
 }
 
 function openSetPassword(empId){
-  openSheet(`<div class="sheet-head"><div><h3 class="t-tagline">ตั้งรหัสผ่าน</h3><p class="t-caption muted" style="margin-top:6px">บัญชี ${esc(empId)} ยังไม่มีรหัสผ่าน กรุณาตั้งก่อนใช้งาน</p></div>
+  openSheet(`<div class="sheet-head"><div><h3 class="t-tagline">ตั้งรหัสผ่าน</h3><p class="t-caption muted" style="margin-top:6px">บัญชี ${esc(empId)} ยังไม่มีรหัสผ่าน — ใช้รหัส 6 หลักที่ได้รับจากผู้ดูแลระบบเพื่อตั้งรหัสผ่าน</p></div>
       <button class="btn-icon" data-act="sheet-close" aria-label="ปิด"><i class="fa-solid fa-xmark"></i></button></div>
     <div class="grid" style="gap:16px">
+      <div class="field"><label for="sp-code">รหัส 6 หลักจากผู้ดูแลระบบ</label><input id="sp-code" class="input num" inputmode="numeric" maxlength="6" placeholder="000000" autocomplete="one-time-code"/></div>
       <div class="field"><label for="sp-new">รหัสผ่านใหม่</label><input id="sp-new" type="password" class="input" placeholder="อย่างน้อย 6 ตัวอักษร" autocomplete="new-password"/></div>
       <div class="field"><label for="sp-new2">ยืนยันรหัสผ่าน</label><input id="sp-new2" type="password" class="input" autocomplete="new-password"/></div>
     </div>
     <p id="sp-err" class="err-text hidden" role="alert"></p>
     <button class="btn btn-primary btn-block" style="margin-top:24px" data-act="set-pwd" data-emp="${esc(empId)}">ตั้งรหัสผ่านและเข้าสู่ระบบ</button>`);
-  setTimeout(() => $('sp-new').focus(), 50);
+  setTimeout(() => $('sp-code').focus(), 50);
 }
 
 async function doSetPassword(empId){
-  const np = $('sp-new').value, err = $('sp-err');
+  const code = $('sp-code').value.trim(), np = $('sp-new').value, err = $('sp-err');
   hideErr(err);
+  if (!/^\d{6}$/.test(code)) return showErr(err, 'กรุณากรอกรหัส 6 หลักจากผู้ดูแลระบบ');
   if (np.length < 6) return showErr(err, 'รหัสผ่านต้องมีอย่างน้อย 6 ตัวอักษร');
   if (np !== $('sp-new2').value) return showErr(err, 'รหัสผ่านไม่ตรงกัน');
   showLoading();
   try {
-    const r = await gsRaw('setInitialPassword', empId, np);
+    const r = await gsRaw('setInitialPassword', empId, code, np);
     if (!r.success) return showErr(err, r.message);
     const l = await gsRaw('login', empId, np);
     if (!l.success) return showErr(err, l.message);
@@ -2354,6 +2357,15 @@ function oqAdd(p){
 }
 const isOffline = () => navigator.onLine === false;
 
+/** Same as salaryOn_ in Code.gs: base salary in force on date ds (history sorted by date) */
+function salaryOnLocal(ds){
+  const h = S.salaryHistory || [];
+  if (!h.length) return S.emp.baseSalary;
+  let v = h[0].baseSalary;
+  for (const x of h){ if (x.date <= ds) v = x.baseSalary; else break; }
+  return v;
+}
+
 /** Same rules as computeOTForRow_ in Code.gs — used for offline entries and as a preview fallback */
 function computeOTLocal(row){
   const s = S.settings, d = parseD(row.date);
@@ -2366,7 +2378,7 @@ function computeOTLocal(row){
   const WS = 465, WE = 1005, LS = 720, LE = 780, OS = 1025;   // 07:45 16:45 12:00 13:00 17:05
   const normal = ov(WS, WE) - ov(LS, LE), ot = ov(0, WS) + ov(OS, 1440) + ov(1440, 1440 + WS);
   const dayType = dayTypeOf(row.date);
-  const hourly = (+S.emp.baseSalary || 0) / (+s.salaryDaysPerMonth || 30) / (+s.hoursPerDay || 8);
+  const hourly = (+salaryOnLocal(row.date) || 0) / (+s.salaryDaysPerMonth || 30) / (+s.hoursPerDay || 8);
   const r2 = n => Math.round(n * 100) / 100;
   return dayType === 'work'
     ? {hours:r2(ot), otValue:r2(ot * hourly * rate(s.otRate, 1.5)), dayType, otHours:r2(ot), normalHours:0, inWorkHours:r2(normal)}
@@ -2649,8 +2661,11 @@ function taxProfileFromForm(){
  * manual: the yearly totals the user typed (salary also drives the 15 % provident-fund limit).
  */
 function taxIncome(r, p){
-  const pay = r.pay, fixed = pay.baseSalary + pay.skillValue + pay.allowance + pay.foodAllowance;
-  const ssoAuto = pay.socialSecurity * 12, pfAuto = pay.baseSalary * (pay.providentPct || 0) / 100 * 12;
+  const pay = r.pay, other = pay.skillValue + pay.allowance + pay.foodAllowance;
+  const base = x => x.base !== undefined ? x.base : pay.baseSalary;   // salary of that period (salary history)
+  const fixedOf = list => list.reduce((s, x) => s + base(x) + other, 0);
+  const wages = r.periods.reduce((s, x) => s + base(x), 0);
+  const ssoAuto = pay.socialSecurity * 12, pfAuto = wages * (pay.providentPct || 0) / 100;
   const sso = p.ssoOverride !== '' && p.ssoOverride !== undefined ? +p.ssoOverride : ssoAuto;
   const pf = p.pfOverride !== '' && p.pfOverride !== undefined ? +p.pfOverride : pfAuto;
   const extra = (+p.bonusExtra || 0) + (+p.otherIncome || 0);
@@ -2661,10 +2676,10 @@ function taxIncome(r, p){
   const done = r.periods.filter(x => !x.future), past = done.filter(x => !x.current);
   const avgOt = past.length ? past.reduce((s, x) => s + x.ot, 0) / past.length : 0;
   const future = r.periods.filter(x => x.future);
-  const actual = {salary: fixed * done.length, ot: done.reduce((s, x) => s + x.ot, 0), bonus: done.reduce((s, x) => s + x.bonus, 0)};
-  const proj = {salary: fixed * future.length, ot: p.otMode === 'none' ? 0 : avgOt * future.length, bonus: pay.fullBonus * future.length};
+  const actual = {salary: fixedOf(done), ot: done.reduce((s, x) => s + x.ot, 0), bonus: done.reduce((s, x) => s + x.bonus, 0)};
+  const proj = {salary: fixedOf(future), ot: p.otMode === 'none' ? 0 : avgOt * future.length, bonus: pay.fullBonus * future.length};
   const income = actual.salary + actual.ot + actual.bonus + proj.salary + proj.ot + proj.bonus + extra;
-  return {actual, proj, extra, income, months: future.length, done: done.length, avgOt, sso, ssoAuto, pf, pfAuto, wages: pay.baseSalary * 12};
+  return {actual, proj, extra, income, months: future.length, done: done.length, avgOt, sso, ssoAuto, pf, pfAuto, wages};
 }
 
 /** Manual mode starts from the system's numbers (rounded) so the user only corrects what differs */
@@ -3044,6 +3059,7 @@ function clearEmp(){
   $('e-password-field').classList.remove('hidden');
   $('emp-form-title').textContent = 'เพิ่มพนักงาน';
   $('emp-submit').textContent = 'เพิ่มพนักงาน';
+  $('e-sal-hist').classList.add('hidden'); $('e-sal-hist').innerHTML = '';
 }
 
 function editEmp(empId){
@@ -3056,6 +3072,41 @@ function editEmp(empId){
   $('emp-form-title').textContent = 'แก้ไขข้อมูลพนักงาน';
   $('emp-submit').textContent = 'บันทึกการแก้ไข';
   window.scrollTo({top:0, behavior:'smooth'});
+  loadSalHist(e.empId);
+}
+
+/* ── Salary history (effective-dated base salary; OT before a raise keeps the old rate) ── */
+const SAL_BEGIN = '1900-01-01';
+async function loadSalHist(empId){
+  const box = $('e-sal-hist');
+  box.classList.remove('hidden');
+  box.innerHTML = '<div class="form-section">ประวัติเงินเดือน</div><p class="t-caption muted">กำลังโหลด…</p>';
+  try { const r = await api('fetchSalaryHistory', empId); if (S.editEmp && S.editEmp.empId === empId) renderSalHist(empId, r.data); }
+  catch(e){ if (!e.silent) box.innerHTML = `<div class="form-section">ประวัติเงินเดือน</div><p class="err-text">${esc(e.message)}</p>`; }
+}
+function renderSalHist(empId, list){
+  const box = $('e-sal-hist');
+  box.classList.remove('hidden');
+  box.innerHTML = '<div class="form-section">ประวัติเงินเดือน</div>' + (list.length
+    ? [...list].reverse().map(x => `<div class="storage-row">
+        <span><b class="num">${money(x.baseSalary)}</b> <span class="muted t-caption">${x.date === SAL_BEGIN ? 'เงินเดือนก่อนเริ่มเก็บประวัติ' : 'มีผลตั้งแต่ ' + fmtDate(x.date)}${x.note && x.date !== SAL_BEGIN ? ' · ' + esc(x.note) : ''}</span></span>
+        <button class="btn-icon danger" data-act="sal-del" data-emp="${esc(empId)}" data-row="${x.rowIndex}" data-sig="${esc(x.sig)}" aria-label="ลบรายการนี้" title="ลบรายการนี้"><i class="fa-solid fa-trash"></i></button>
+      </div>`).join('')
+    : '<p class="t-caption muted">ยังไม่มีประวัติ — ทุกวันที่ใช้เงินเดือนปัจจุบัน เมื่อแก้เงินเดือนครั้งแรก ระบบจะเก็บเงินเดือนเดิมไว้ให้อัตโนมัติ</p>');
+}
+async function delSal(d){
+  if (!await dialog({title:'ลบรายการเงินเดือนนี้?', text:'OT และรายได้ในช่วงวันที่นั้นจะคำนวณใหม่จากรายการที่เหลือ', confirmText:'ลบ', danger:true})) return;
+  await busy(async () => {
+    const r = await api('deleteSalaryEntry', d.emp, +d.row, d.sig);
+    S.employees = r.employees; renderEmployees(); renderSalHist(d.emp, r.data); toast(r.message);
+    const e = S.employees.find(x => x.empId === d.emp);
+    if (S.editEmp && S.editEmp.empId === d.emp && e){ S.editEmp = e; $('e-salary').value = e.baseSalary; }
+  });
+}
+/** First day of the pay period that contains today — the default effective date of a new salary */
+function periodStartLocal(){
+  const sd = Math.min(28, Math.max(1, Math.floor(+(S.settings && S.settings.periodStartDay) || 15))), t = new Date();
+  return ymd(new Date(t.getFullYear(), t.getMonth() - (t.getDate() < sd ? 1 : 0), sd));
 }
 
 async function saveEmp(){
@@ -3064,12 +3115,27 @@ async function saveEmp(){
   if (!EMPID_RE.test(p.empId)) return toast('รูปแบบรหัสต้องเป็น XXXX-XXXX', 'error');
   if (!p.name) return toast('กรุณากรอกชื่อ-สกุล', 'error');
   if (!S.editEmp && p.password && p.password.length < 6) return toast('รหัสผ่านต้องมีอย่างน้อย 6 ตัวอักษร', 'error');
-  await busy(async () => {
+  if (S.editEmp && +p.baseSalary !== +S.editEmp.baseSalary){
+    // A new salary needs its effective date: OT and pay before it keep the old salary
+    const eff = await dialog({title:'เงินเดือนใหม่มีผลตั้งแต่วันที่?',
+      text:`${money(S.editEmp.baseSalary)} → ${money(+p.baseSalary)} บาท · OT และรายได้ก่อนวันที่นี้ยังคิดจากเงินเดือนเดิม`,
+      confirmText:'บันทึก', input:{type:'date', value:periodStartLocal(), validate:v => /^\d{4}-\d{2}-\d{2}$/.test(v) ? '' : 'กรุณาเลือกวันที่'}});
+    if (!eff) return;
+    p.salaryEffective = eff;
+  }
+  const r = await busy(async () => {
     const r = S.editEmp ? await api('updateEmployee', S.editEmp.empId, p) : await api('saveEmployee', p);
     S.employees = r.data;
-    if (S.editEmp && S.editEmp.empId === S.emp.empId) Object.assign(S.emp, r.data.find(e => e.empId === S.emp.empId) || {});
+    if (S.editEmp && S.editEmp.empId === S.emp.empId){
+      Object.assign(S.emp, r.data.find(e => e.empId === S.emp.empId) || {});
+      if (r.salaryHistory) S.salaryHistory = r.salaryHistory.map(x => ({date:x.date, baseSalary:x.baseSalary}));
+    }
     toast(r.message); clearEmp(); renderEmployees();
+    return r;
   });
+  if (r && r.setupCode) await dialog({title:`รหัสตั้งรหัสผ่านของ ${r.name}`, cancelText:'', confirmText:'เสร็จสิ้น',
+    html:`<p class="t-hero num center" style="letter-spacing:.2em;margin:20px 0">${esc(r.setupCode)}</p>
+      <p class="muted">แจ้งรหัสนี้ให้พนักงาน (${esc(r.empId)}) โดยตรง ให้เข้าสู่ระบบด้วยรหัสพนักงาน แล้วกรอกรหัสนี้เพื่อตั้งรหัสผ่านของตัวเอง · ใช้ได้ครั้งเดียวภายใน 24 ชั่วโมง ถ้าหมดอายุ กดปุ่ม <i class="fa-solid fa-key"></i> ที่รายชื่อเพื่อออกรหัสใหม่</p>`});
 }
 
 async function toggleEmp(empId){
@@ -3318,7 +3384,11 @@ async function doChangePwd(){
   if (!o) return showErr(err, 'กรุณากรอกรหัสผ่านเดิม');
   if (n.length < 6) return showErr(err, 'รหัสผ่านใหม่ต้องมีอย่างน้อย 6 ตัวอักษร');
   if (n !== $('cp-new2').value) return showErr(err, 'รหัสผ่านใหม่ไม่ตรงกัน');
-  await busy(async () => { const r = await api('changePassword', o, n); toast(r.message); openChangePwd(); });
+  await busy(async () => {
+    const r = await api('changePassword', o, n);
+    if (r.token){ S.token = r.token; store.set('ot_token', r.token); }   // old token is revoked on the server
+    toast(r.message); openChangePwd();
+  });
 }
 
 /* ════════════════════════════════════════════════
@@ -3365,7 +3435,7 @@ const ACTIONS = {
   'admin-period': d => { S.adminPeriod = Math.min(0, S.adminPeriod + +d.dir); loadAdminOverview(); },
   'export-admin': exportAdmin,
   'emp-new': () => { clearEmp(); window.scrollTo({top:0, behavior:'smooth'}); $('e-empid').focus(); },
-  'emp-save': saveEmp, 'emp-cancel': clearEmp,
+  'emp-save': saveEmp, 'emp-cancel': clearEmp, 'sal-del': d => delSal(d),
   'emp-edit': d => editEmp(d.id), 'emp-toggle': d => toggleEmp(d.id), 'emp-reset': d => resetEmpPwd(d.id), 'emp-del': d => deleteEmp(d.id),
   'approve': d => approveEmp(d.id), 'reject': d => rejectEmp(d.id),
   'hol-new': () => { clearHol(); window.scrollTo({top:0, behavior:'smooth'}); $(S.holMode === 'swap' ? 'h-off' : 'h-date').focus(); },

@@ -136,6 +136,18 @@ function withLock_(fn) {
   }
 }
 
+/**
+ * Short lock for the login-failure and reset-code counters. Uses the document lock, not the script lock,
+ * so a login never waits behind a long write (attendance upload, migration) — and a counter can no
+ * longer be read by several parallel requests before any of them stores the increment.
+ * Never call withLock_ from inside it.
+ */
+function withAuthLock_(fn) {
+  const lock = LockService.getDocumentLock() || LockService.getScriptLock();
+  if (!lock.tryLock(10000)) throw new Error('ระบบไม่ว่าง กรุณาลองใหม่อีกครั้ง');
+  try { return fn(); } finally { lock.releaseLock(); }
+}
+
 // ───────────────────────────────────────────────
 // Read cache — per-sheet versions + write-through
 //  · Every cached read is keyed by its own sheet's version ("sv_<sheet>"). A write marks only that sheet
@@ -163,7 +175,7 @@ function prefetch_(keys) {
   try { Object.assign(PRE_, cache_().getAll(keys)); keys.forEach(k => { if (!(k in PRE_)) PRE_[k] = null; }); } catch (e) {}
 }
 function commonVerKeys_() {
-  const y = new Date().getFullYear(), names = ['employees', 'settings', 'holidays', MASTER_SHEET];
+  const y = new Date().getFullYear(), names = ['employees', 'settings', 'holidays', MASTER_SHEET, SAL_SHEET];
   for (let i = y - RETENTION_YEARS + 1; i <= y + 1; i++) names.push('OT_' + i, 'LEAVE_' + i, 'ATT_' + i);
   return names.map(n => 'sv_' + n).concat(['sheet_names', 'purge_checked']);
 }
@@ -533,15 +545,103 @@ function setPasswordHash_(empId, plain) {
 }
 
 // ───────────────────────────────────────────────
+// Salary history (sheet "salary_history") — base salary with an effective date
+// OT is paid at the hourly rate of the salary in force ON THE OT DATE, and a pay period's fixed pay uses
+// the salary on the period's END date, so a yearly raise no longer rewrites past periods.
+// An employee with no history rows simply uses employees.baseSalary for every date (same as before).
+// The first raise also stores the old salary as a baseline from SAL_BEGIN, so earlier dates keep it.
+// employees.baseSalary always mirrors the entry with the latest effective date.
+// ───────────────────────────────────────────────
+const SAL_SHEET = 'salary_history';
+const SAL_HEADER = ['empId', 'effectiveDate', 'baseSalary', 'note', 'createdAt', 'by'];
+const SAL_BEGIN = '1900-01-01';
+
+function salSig_(r) { return [safeStr_(r[0]).trim(), dstr_(r[1]), String(+r[2] || 0)].join('|'); }
+
+let SAL_MEMO_ = null;
+/** { empId: [entries sorted by effectiveDate] } */
+function salaryHistAll_() {
+  if (SAL_MEMO_) return SAL_MEMO_;
+  const by = {};
+  cachedRows_(SAL_SHEET, null).forEach((r, i) => {
+    const empId = safeStr_(r[0]).trim(), effectiveDate = dstr_(r[1]);
+    if (!empId || !effectiveDate) return;
+    (by[empId] = by[empId] || []).push({ empId, effectiveDate, baseSalary: +r[2] || 0, note: safeStr_(r[3]),
+      createdAt: safeStr_(r[4]), by: safeStr_(r[5]), rowIndex: i + 2, sig: salSig_(r) });
+  });
+  Object.keys(by).forEach(k => by[k].sort((a, b) => a.effectiveDate.localeCompare(b.effectiveDate) || a.createdAt.localeCompare(b.createdAt)));
+  return (SAL_MEMO_ = by);
+}
+function salaryHist_(empId) { return salaryHistAll_()[empId] || []; }
+
+/** Base salary in force on date ds ('yyyy-MM-dd'); before the first entry the earliest entry applies */
+function salaryOn_(emp, ds) {
+  const h = salaryHist_(emp.empId);
+  if (!h.length || !ds) return emp.baseSalary;
+  let v = h[0].baseSalary;
+  for (let i = 0; i < h.length && h[i].effectiveDate <= ds; i++) v = h[i].baseSalary;
+  return v;
+}
+
+/** Fixed monthly pay for the period that ends on ds */
+function fixedPay_(emp, ds) {
+  const base = salaryOn_(emp, ds);
+  const provident = base * ((emp.providentFund || 0) / 100);
+  return { base, provident, income: base + emp.skillValue + emp.allowance + emp.foodAllowance, deduct: emp.socialSecurity + provident };
+}
+
+/** For the browser: own history (offline OT estimate) and the admin's history list */
+function publicSalHist_(empId) { return salaryHist_(empId).map(x => ({ date: x.effectiveDate, baseSalary: x.baseSalary, note: x.note,
+  createdAt: x.createdAt, by: x.by, rowIndex: x.rowIndex, sig: x.sig })); }
+
+/**
+ * Must run inside withLock_. Records `salary` from `effectiveDate` (an entry on the same date is replaced)
+ * and returns the salary of the latest entry, which the caller stores in employees.baseSalary.
+ */
+function addSalaryEntry_(emp, oldSalary, salary, effectiveDate, actor, note) {
+  const sh = getSheet_(SAL_SHEET, SAL_HEADER);
+  markDirty_(SAL_SHEET);   // read the sheet itself from here on, not a cached copy
+  SAL_MEMO_ = null;
+  if (!salaryHist_(emp.empId).length) {
+    appendRowText_(sh, [emp.empId, SAL_BEGIN, oldSalary, 'เงินเดือนเดิม (ก่อนเริ่มเก็บประวัติ)', nowStr_(), actor]);
+    SAL_MEMO_ = null;
+  }
+  const same = salaryHist_(emp.empId).find(x => x.effectiveDate === effectiveDate);
+  const row = [emp.empId, effectiveDate, salary, safeStr_(note).trim().slice(0, 100), nowStr_(), actor];
+  if (same) writeRowText_(sh, same.rowIndex, row); else appendRowText_(sh, row);
+  SAL_MEMO_ = null;
+  const h = salaryHist_(emp.empId);
+  return h[h.length - 1].baseSalary;
+}
+
+/** Remove every salary-history row of one employee (employee deletion). Must run inside withLock_. */
+function salaryRemoveEmp_(empId) {
+  if (!sheetNames_().has(SAL_SHEET)) return;
+  const sh = ss_().getSheetByName(SAL_SHEET);
+  markDirty_(SAL_SHEET);
+  SAL_MEMO_ = null;
+  salaryHist_(empId).map(x => x.rowIndex).sort((a, b) => b - a).forEach(r => sh.deleteRow(r));
+  SAL_MEMO_ = null;
+}
+
+// ───────────────────────────────────────────────
 // Sessions
 // ───────────────────────────────────────────────
 function cache_() { return CacheService.getScriptCache(); }
 
 const SESSION_REFRESH_MS = 15 * 60 * 1000;   // extend the sliding expiry at most every 15 min, not on every call
 
+/**
+ * Password fingerprint stored with each session (server-side only). Every new hash has a new salt, so
+ * changing or resetting a password changes it — and every session created before that stops working.
+ */
+function pwFp_(emp) { return safeStr_(emp.passwordHash).slice(-16); }
+
+function sessionVal_(emp) { return emp.empId + '|' + Date.now() + '|' + pwFp_(emp); }
+
 function createSession_(emp) {
   const token = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
-  cache_().put('sess_' + token, emp.empId + '|' + Date.now(), SESSION_TTL);
+  cache_().put('sess_' + token, sessionVal_(emp), SESSION_TTL);
   return token;
 }
 
@@ -556,13 +656,14 @@ function requireUser_(token) {
   const raw = cget_(key);
   if (!raw) throw authError_();
   // second (and last) batched call: the cached rows of the small sheets every request needs
-  const small = ['employees', 'settings', 'holidays', MASTER_SHEET];
+  const small = ['employees', 'settings', 'holidays', MASTER_SHEET, SAL_SHEET];
   const vers = sheetVers_(small);
   prefetch_(small.map((n, i) => 'r_' + vers[i] + '_' + n));
   const parts = raw.split('|'), empId = parts[0];
   const emp = findEmployee_(empId);
-  if (!emp || !emp.active || emp.status !== 'active') { cache_().remove(key); throw authError_(); }
-  if (!(Date.now() - (+parts[1] || 0) < SESSION_REFRESH_MS)) cache_().put(key, empId + '|' + Date.now(), SESSION_TTL);
+  // parts[2] is missing on sessions made before the fingerprint existed → those log in again once
+  if (!emp || !emp.active || emp.status !== 'active' || parts[2] !== pwFp_(emp)) { cache_().remove(key); throw authError_(); }
+  if (!(Date.now() - (+parts[1] || 0) < SESSION_REFRESH_MS)) cache_().put(key, sessionVal_(emp), SESSION_TTL);
   return emp;
 }
 
@@ -579,26 +680,32 @@ function login(empId, password) {
   return api_(() => {
     empId = safeStr_(empId).trim();
     if (!isValidEmpId_(empId)) throw new Error('รูปแบบรหัสพนักงานไม่ถูกต้อง (XXXX-XXXX)');
-    const failKey = 'fail_' + empId;
-    const fails = +(cache_().get(failKey) || 0);
-    if (fails >= MAX_LOGIN_FAIL) throw new Error('ใส่รหัสผ่านผิดหลายครั้ง กรุณารอ 10 นาทีแล้วลองใหม่');
-
     const emp = findEmployee_(empId);
     if (!emp)                      throw new Error('ไม่พบรหัสพนักงาน กรุณาลงทะเบียนก่อน');
     if (emp.status === 'pending')  throw new Error('บัญชีของคุณยังรอผู้ดูแลระบบอนุมัติ');
     if (emp.status === 'rejected') throw new Error('คำขอลงทะเบียนถูกปฏิเสธ กรุณาติดต่อผู้ดูแลระบบ');
     if (!emp.active)               throw new Error('บัญชีถูกระงับ กรุณาติดต่อผู้ดูแลระบบ');
-    if (!emp.passwordHash) return { success: false, needSetPassword: true, empId: emp.empId, message: 'กรุณาตั้งรหัสผ่านก่อนใช้งาน' };
+    if (!emp.passwordHash) return { success: false, needSetPassword: true, empId: emp.empId, message: 'บัญชีนี้ยังไม่มีรหัสผ่าน กรุณาใช้รหัส 6 หลักจากผู้ดูแลระบบเพื่อตั้งรหัสผ่าน' };
     if (!password) throw new Error('กรุณากรอกรหัสผ่าน');
 
-    if (!verifyPassword_(password, emp.passwordHash)) {
-      cache_().put(failKey, String(fails + 1), LOGIN_LOCK_SEC);
-      const left = MAX_LOGIN_FAIL - fails - 1;
-      throw new Error(left > 0 ? 'รหัสผ่านไม่ถูกต้อง (ลองได้อีก ' + left + ' ครั้ง)' : 'ใส่รหัสผ่านผิดหลายครั้ง กรุณารอ 10 นาทีแล้วลองใหม่');
+    // Check + count under a lock: parallel wrong guesses can no longer all read the same counter
+    withAuthLock_(() => {
+      const failKey = 'fail_' + empId;
+      const fails = +(cache_().get(failKey) || 0);
+      if (fails >= MAX_LOGIN_FAIL) throw new Error('ใส่รหัสผ่านผิดหลายครั้ง กรุณารอ 10 นาทีแล้วลองใหม่');
+      if (!verifyPassword_(password, emp.passwordHash)) {
+        cache_().put(failKey, String(fails + 1), LOGIN_LOCK_SEC);
+        const left = MAX_LOGIN_FAIL - fails - 1;
+        throw new Error(left > 0 ? 'รหัสผ่านไม่ถูกต้อง (ลองได้อีก ' + left + ' ครั้ง)' : 'ใส่รหัสผ่านผิดหลายครั้ง กรุณารอ 10 นาทีแล้วลองใหม่');
+      }
+      cache_().remove(failKey);
+    });
+    let me = emp;
+    if (isLegacyHash_(emp.passwordHash)) {
+      withLock_(() => setPasswordHash_(emp.empId, password));
+      me = freshEmp_(emp.empId);   // the session must carry the fingerprint of the NEW hash
     }
-    cache_().remove(failKey);
-    if (isLegacyHash_(emp.passwordHash)) withLock_(() => setPasswordHash_(emp.empId, password));
-    return { success: true, token: createSession_(emp), emp: publicEmp_(emp) };
+    return { success: true, token: createSession_(me), emp: publicEmp_(me) };
   });
 }
 
@@ -611,17 +718,26 @@ function logout(token) {
   return { success: true };
 }
 
-/** First-time password (admin created the account without one, or after an admin clear). */
-function setInitialPassword(empId, newPassword) {
+/**
+ * First-time password (admin created the account without one, or after an admin clear).
+ * Needs the one-time 6-digit code the admin got when creating the account (or from "รีเซ็ตรหัสผ่าน") —
+ * knowing the employee ID alone is no longer enough to claim an account.
+ */
+function setInitialPassword(empId, code, newPassword) {
   return api_(() => {
+    empId = safeStr_(empId).trim();
     checkNewPassword_(newPassword);
+    const emp = freshEmp_(empId);
+    if (!emp) throw new Error('ไม่พบพนักงาน');
+    if (emp.passwordHash) throw new Error('บัญชีนี้ตั้งรหัสผ่านแล้ว กรุณาเข้าสู่ระบบ หรือใช้ "ลืมรหัสผ่าน"');
+    if (!emp.active || emp.status !== 'active') throw new Error('บัญชีนี้ยังใช้งานไม่ได้');
+    consumeResetCode_(empId, code);
     return withLock_(() => {
-      const emp = freshEmp_(safeStr_(empId).trim());
-      if (!emp) throw new Error('ไม่พบพนักงาน');
-      if (emp.passwordHash) throw new Error('บัญชีนี้ตั้งรหัสผ่านแล้ว กรุณาเข้าสู่ระบบ หรือติดต่อผู้ดูแลระบบ');
-      if (!emp.active || emp.status !== 'active') throw new Error('บัญชีนี้ยังใช้งานไม่ได้');
-      setPasswordHash_(emp.empId, newPassword);
-      audit_(emp.empId, 'set-initial-password', '');
+      const e = freshEmp_(empId);
+      if (!e || e.passwordHash) throw new Error('บัญชีนี้ตั้งรหัสผ่านแล้ว กรุณาเข้าสู่ระบบ');
+      setPasswordHash_(empId, newPassword);
+      cache_().remove('fail_' + empId);
+      audit_(empId, 'set-initial-password', '');
       return { success: true, message: 'ตั้งรหัสผ่านแล้ว' };
     });
   });
@@ -651,7 +767,9 @@ function changePassword(token, oldPassword, newPassword) {
     if (!verifyPassword_(oldPassword, emp.passwordHash)) throw new Error('รหัสผ่านเดิมไม่ถูกต้อง');
     withLock_(() => setPasswordHash_(emp.empId, newPassword));
     audit_(emp.empId, 'change-password', '');
-    return { success: true, message: 'เปลี่ยนรหัสผ่านแล้ว' };
+    // Every other session (other devices, a stolen token) is now invalid; this device gets a fresh one
+    cache_().remove('sess_' + token);
+    return { success: true, message: 'เปลี่ยนรหัสผ่านแล้ว — อุปกรณ์อื่นที่เข้าสู่ระบบไว้จะถูกออกจากระบบ', token: createSession_(freshEmp_(emp.empId)) };
   });
 }
 
@@ -793,26 +911,38 @@ function dismissResetRequest(token, empId) {
   });
 }
 
-function resetPasswordWithCode(empId, code, newPassword) {
-  return api_(() => {
-    empId = safeStr_(empId).trim();
-    checkNewPassword_(newPassword);
+/**
+ * Check a one-time code and use it up. Runs under the auth lock, so parallel guesses each see the
+ * previous guess's try count (the 5-try limit can't be raced) and a correct code can be used only once.
+ */
+function consumeResetCode_(empId, code) {
+  withAuthLock_(() => {
     const key = 'pwcode_' + empId;
     const raw = props_().getProperty(key);
-    if (!raw) throw new Error('ไม่พบรหัสรีเซ็ตของบัญชีนี้ กรุณาขอใหม่จากผู้ดูแลระบบ');
+    if (!raw) throw new Error('ไม่พบรหัส 6 หลักของบัญชีนี้ กรุณาขอใหม่จากผู้ดูแลระบบ');
     const c = JSON.parse(raw);
-    if (Date.now() > c.exp) { props_().deleteProperty(key); throw new Error('รหัสรีเซ็ตหมดอายุแล้ว กรุณาขอใหม่'); }
+    if (Date.now() > c.exp) { props_().deleteProperty(key); throw new Error('รหัสหมดอายุแล้ว กรุณาขอใหม่'); }
     if (resetCodeHash_(empId, safeStr_(code).trim()) !== c.hash) {
       c.tries = (c.tries || 0) + 1;
       if (c.tries >= RESET_MAX_TRIES) { props_().deleteProperty(key); throw new Error('ใส่รหัสผิดเกิน ' + RESET_MAX_TRIES + ' ครั้ง รหัสถูกยกเลิก กรุณาขอใหม่'); }
       props_().setProperty(key, JSON.stringify(c));
-      throw new Error('รหัสรีเซ็ตไม่ถูกต้อง (ลองได้อีก ' + (RESET_MAX_TRIES - c.tries) + ' ครั้ง)');
+      throw new Error('รหัสไม่ถูกต้อง (ลองได้อีก ' + (RESET_MAX_TRIES - c.tries) + ' ครั้ง)');
     }
+    props_().deleteProperty(key);
+  });
+}
+
+function resetPasswordWithCode(empId, code, newPassword) {
+  return api_(() => {
+    empId = safeStr_(empId).trim();
+    checkNewPassword_(newPassword);
+    const pre = findEmployee_(empId);
+    if (!pre || !pre.active || pre.status !== 'active') throw new Error('บัญชีนี้ใช้งานไม่ได้ กรุณาติดต่อผู้ดูแลระบบ');
+    consumeResetCode_(empId, code);
     return withLock_(() => {
       const emp = freshEmp_(empId);
       if (!emp || !emp.active || emp.status !== 'active') throw new Error('บัญชีนี้ใช้งานไม่ได้ กรุณาติดต่อผู้ดูแลระบบ');
       setPasswordHash_(empId, newPassword);
-      props_().deleteProperty(key);
       cache_().remove('fail_' + empId);
       audit_(empId, 'password-reset-done', '');
       return { success: true, message: 'ตั้งรหัสผ่านใหม่แล้ว' };
@@ -956,8 +1086,9 @@ function deleteHoliday(token, rowIndex, sig) {
 // ───────────────────────────────────────────────
 // OT calculation
 // ───────────────────────────────────────────────
-function computeHourly_(emp, s) {
-  const h = (+emp.baseSalary || 0) / (+s.salaryDaysPerMonth || 30) / (+s.hoursPerDay || 8);
+/** Hourly rate from the base salary in force on ds (see salaryOn_) */
+function computeHourly_(emp, s, ds) {
+  const h = (+salaryOn_(emp, ds) || 0) / (+s.salaryDaysPerMonth || 30) / (+s.hoursPerDay || 8);
   return h > 0 ? h : 0;
 }
 
@@ -980,7 +1111,7 @@ function computeOTForRow_(row, emp, s, holSet) {
   let t2 = at(toMin_(et));
   if (t2 <= t1) t2 = at(toMin_(et), 1);   // crosses midnight
 
-  const hourly = computeHourly_(emp, s);
+  const hourly = computeHourly_(emp, s, ymd_(d));   // salary on the OT date, not today's
   const info = dayInfo_(d, s, holSet);
   const h = (a, b) => clampOverlapMs_(t1, t2, a, b) / 3600000;
   // Hours inside normal working time, lunch excluded (max 8)
@@ -1401,8 +1532,11 @@ function storeRemoveEmp_(empId) {
       const keep = rows.filter(r => safeStr_(r[1]) !== empId);
       if (keep.length === rows.length) return;
       markDirty_(sh.getName());
-      sh.getRange(2, 1, rows.length, sh.getLastColumn()).clearContent();
-      if (keep.length) sh.getRange(2, 1, keep.length, keep[0].length).setValues(keep);
+      // Overwrite with the rows to keep FIRST, then clear only the leftover tail. If the run dies in
+      // between, the worst case is a few duplicated rows at the end — never a sheet wiped for everybody.
+      const width = rows[0].length;
+      if (keep.length) sh.getRange(2, 1, keep.length, width).setValues(keep);
+      sh.getRange(2 + keep.length, 1, rows.length - keep.length, width).clearContent();
     });
   });
 }
@@ -1548,9 +1682,9 @@ function summary_(emp, s, hol, offset) {
 
   const { bonus, disq } = bonusFor_(leaves, s, pr.startStr, pr.endStr);
 
-  const provident = emp.baseSalary * ((emp.providentFund || 0) / 100);
-  const income = emp.baseSalary + emp.skillValue + emp.allowance + emp.foodAllowance;
-  const deduct = emp.socialSecurity + provident;
+  // Fixed pay from the salary in force at the end of this period (a raise shows up from its period on)
+  const fp = fixedPay_(emp, pr.endStr);
+  const provident = fp.provident, income = fp.income, deduct = fp.deduct;
 
   return {
     periodStart: pr.startStr, periodEnd: pr.endStr, offset: Math.floor(+offset) || 0,
@@ -1558,11 +1692,11 @@ function summary_(emp, s, hol, offset) {
     otSum: round2_(otSum), otHours: round2_(otHours), otCount,
     attendanceBonus: bonus, bonusDisqualified: disq,
     totalIncome: round2_(income - deduct + bonus + otSum),
-    hourlyRate: round2_(computeHourly_(emp, s)),
+    hourlyRate: round2_(computeHourly_(emp, s, pr.endStr)),
     leaveYear: +year, leaveUsed, leaveEntitled: emp.annualLeave,
     leaveBalance: Math.max(0, emp.annualLeave - leaveUsed), leaveByType: byType,
     breakdown: {
-      baseSalary: emp.baseSalary, skillValue: emp.skillValue, allowance: emp.allowance,
+      baseSalary: fp.base, skillValue: emp.skillValue, allowance: emp.allowance,
       foodAllowance: emp.foodAllowance, attendanceBonus: bonus, otSum: round2_(otSum),
       socialSecurity: emp.socialSecurity, providentFund: round2_(provident), providentPct: emp.providentFund,
       income: round2_(income + bonus + otSum), deduct: round2_(deduct)
@@ -1612,8 +1746,7 @@ function getYearSummary(token, year) {
     const leaves = readLeaveRows_(emp.empId, years);
     const today = ymd_(now);
 
-    const provident = emp.baseSalary * ((emp.providentFund || 0) / 100);
-    const fixed = emp.baseSalary + emp.skillValue + emp.allowance + emp.foodAllowance - emp.socialSecurity - provident;
+    const fixedOn = ds => { const fp = fixedPay_(emp, ds); return fp.income - fp.deduct; };   // salary history aware
 
     const byType = { work: { hours: 0, amount: 0, count: 0 }, weekend: { hours: 0, amount: 0, count: 0 }, holiday: { hours: 0, amount: 0, count: 0 } };
     const periods = yearPeriods_(s, year).map(p => {
@@ -1625,7 +1758,7 @@ function getYearSummary(token, year) {
       return {
         month: p.month, start: p.start, end: p.end, future, current: p.start <= today && today <= p.end,
         otCount: rows.length, otHours: round2_(otHours), otSum: round2_(otSum), bonus,
-        income: future ? 0 : round2_(fixed + bonus + otSum)
+        income: future ? 0 : round2_(fixedOn(p.end) + bonus + otSum)
       };
     });
     const prevOt = year - 1 >= first
@@ -1687,13 +1820,14 @@ function getTaxData(token, year) {
       const future = p.start > today;
       const otSum = ot.filter(r => r.date >= p.start && r.date <= p.end).reduce((a, r) => a + r.otValue, 0);
       return { month: p.month, start: p.start, end: p.end, future, current: p.start <= today && today <= p.end,
-        ot: round2_(otSum), bonus: future ? 0 : bonusFor_(leaves, s, p.start, p.end).bonus };
+        ot: round2_(otSum), bonus: future ? 0 : bonusFor_(leaves, s, p.start, p.end).bonus,
+        base: salaryOn_(emp, p.end) };   // base salary of this period (a raise entered in advance shows up in its periods)
     });
     const levels = csv_(s.attendanceBonusLevels).map(Number).filter(n => !isNaN(n));
     return {
       success: true, year, keptFrom: first, isCurrent: year === now.getFullYear(),
       pay: {   // monthly, gross — all of it is 40(1) income; SSO/PF are deductions, not reductions of income
-        baseSalary: emp.baseSalary, skillValue: emp.skillValue, allowance: emp.allowance, foodAllowance: emp.foodAllowance,
+        baseSalary: salaryOn_(emp, today), skillValue: emp.skillValue, allowance: emp.allowance, foodAllowance: emp.foodAllowance,
         socialSecurity: emp.socialSecurity, providentPct: emp.providentFund,
         fullBonus: Math.min(+s.attendanceBonusCap || Infinity, levels.length ? Math.max.apply(null, levels) : 0)
       },
@@ -1745,6 +1879,7 @@ function fetchBootstrap(token) {
       settings: readSettings_(),
       ot: otList_(emp),
       leave: readLeaveRows_(emp.empId),
+      salaryHistory: salaryHist_(emp.empId).map(x => ({ date: x.effectiveDate, baseSalary: x.baseSalary })),
       holidays: readHolidays_(),
       pendingCount: emp.role === 'admin' ? pendingList_().length + resetRequests_().length : 0,
       legacyCount: emp.role === 'admin' ? legacyEmpIds_().length : 0
@@ -1796,7 +1931,10 @@ function saveEmployee(token, payload) {
       writeEmp_(Object.assign({ empId, role: payload.role === 'admin' ? 'admin' : 'user', active: true,
         createdAt: nowStr_(), status: 'active', passwordHash: payload.password ? hashPassword_(payload.password) : '' }, f));
       audit_(admin.empId, 'employee-add', empId + ' ' + f.name);
-      return { success: true, message: 'เพิ่มพนักงานแล้ว', data: empList_() };
+      // No password → a one-time code the admin hands over; the employee needs it to set the first password
+      const setupCode = payload.password ? '' : newResetCode_(empId, RESET_CODE_TTL_MS);
+      if (setupCode) audit_(admin.empId, 'password-setup-code', empId);
+      return { success: true, message: 'เพิ่มพนักงานแล้ว', data: empList_(), setupCode, empId, name: f.name };
     });
   });
 }
@@ -1811,9 +1949,21 @@ function updateEmployee(token, empId, payload) {
       const emp = freshEmp_(safeStr_(empId));
       if (!emp) throw new Error('ไม่พบพนักงาน');
       if (emp.empId === admin.empId && role !== 'admin') throw new Error('ไม่สามารถลดสิทธิ์ผู้ดูแลของตัวเองได้');
+      let message = 'บันทึกข้อมูลพนักงานแล้ว';
+      const oldSalary = emp.baseSalary;
+      if (f.baseSalary !== oldSalary) {
+        // A new salary needs the date it takes effect — OT/pay before that date keep the old salary
+        const eff = dstr_(payload.salaryEffective);
+        if (!eff || eff <= SAL_BEGIN) throw new Error('กรุณาระบุวันที่เงินเดือนใหม่มีผล');
+        const latest = addSalaryEntry_(emp, oldSalary, f.baseSalary, eff, admin.empId, payload.salaryNote);
+        audit_(admin.empId, 'salary-change', emp.empId + ' ' + oldSalary + ' → ' + f.baseSalary + ' มีผล ' + eff);
+        message += ' · เงินเดือน ' + f.baseSalary.toLocaleString() + ' มีผลตั้งแต่ ' + thDate_(eff);
+        if (latest !== f.baseSalary) message += ' (เงินเดือนล่าสุดยังเป็น ' + latest.toLocaleString() + ' ตามรายการที่มีผลทีหลัง)';
+        f.baseSalary = latest;
+      }
       writeEmp_(Object.assign(emp, f, { role }));
       audit_(admin.empId, 'employee-edit', emp.empId);
-      return { success: true, message: 'บันทึกข้อมูลพนักงานแล้ว', data: empList_() };
+      return { success: true, message, data: empList_(), salaryHistory: publicSalHist_(emp.empId) };
     });
   });
 }
@@ -1833,6 +1983,38 @@ function setEmployeeActive(token, empId, active) {
   });
 }
 
+/** Admin: one employee's salary history (newest first in the UI) */
+function fetchSalaryHistory(token, empId) {
+  return api_(() => {
+    requireAdmin_(token);
+    const emp = findEmployee_(safeStr_(empId));
+    if (!emp) throw new Error('ไม่พบพนักงาน');
+    return { success: true, data: publicSalHist_(emp.empId) };
+  });
+}
+
+/** Admin: remove one wrong history entry; employees.baseSalary follows the latest remaining entry */
+function deleteSalaryEntry(token, empId, rowIndex, sig) {
+  return api_(() => {
+    const admin = requireAdmin_(token);
+    return withLock_(() => {
+      const emp = freshEmp_(safeStr_(empId));
+      if (!emp) throw new Error('ไม่พบพนักงาน');
+      if (!sheetNames_().has(SAL_SHEET)) throw new Error('ไม่พบรายการนี้');
+      const sh = ss_().getSheetByName(SAL_SHEET);
+      rowIndex = assertRow_(sh, rowIndex, sig, salSig_);
+      if (String(sig).split('|')[0] !== emp.empId) throw new Error('ไม่พบรายการนี้');
+      markDirty_(SAL_SHEET);
+      sh.deleteRow(rowIndex);
+      SAL_MEMO_ = null;
+      const h = salaryHist_(emp.empId);
+      if (h.length && h[h.length - 1].baseSalary !== emp.baseSalary) { emp.baseSalary = h[h.length - 1].baseSalary; writeEmp_(emp); }
+      audit_(admin.empId, 'salary-delete', String(sig));
+      return { success: true, message: 'ลบรายการเงินเดือนแล้ว', data: publicSalHist_(emp.empId), employees: empList_() };
+    });
+  });
+}
+
 /** Delete employee row + their ot_ and leave_ sheets */
 function deleteEmployee(token, empId) {
   return api_(() => {
@@ -1843,6 +2025,7 @@ function deleteEmployee(token, empId) {
       if (emp.empId === admin.empId) throw new Error('ไม่สามารถลบบัญชีของตัวเองได้');
       const ss = ss_();
       storeRemoveEmp_(emp.empId);
+      salaryRemoveEmp_(emp.empId);
       ss.getSheets().forEach(sh => { if (new RegExp('^(bak_)?(ot|leave)_' + emp.empId + '(_\\d+)?$').test(sh.getName())) ss.deleteSheet(sh); });
       namesChanged_();
       markDirty_('employees'); getSheet_('employees', EMP_HEADER).deleteRow(emp.rowIndex);
@@ -2075,7 +2258,8 @@ function attDays_(byDate, leaves, startStr, endStr, firstEver, lastDate, s, hol)
       day.kind = 'single';
       day.status = fi < LUNCH_START ? 'ไม่มีบันทึกออก' : 'ไม่มีบันทึกเข้า';
       if (fi > WORK_START && fi < LUNCH_START) day.lateMin = fi - WORK_START;
-    } else if (fi <= WORK_START && lo >= LUNCH_START && lo < WORK_END) {
+    } else if (fi <= WORK_START && lo >= LUNCH_START && lo < LUNCH_END) {
+      // Morning half = out during the lunch hour. Leaving at e.g. 16:30 is "early", not a half day.
       day.kind = 'half-am'; day.status = 'ครึ่งวันเช้า';
     } else if (fi >= LUNCH_START && lo >= WORK_END) {
       day.kind = 'half-pm'; day.status = 'ครึ่งวันบ่าย';
