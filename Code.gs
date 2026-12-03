@@ -1815,13 +1815,16 @@ function periodStartOf_(s, ds) {
 
 /**
  * Attendance bonus ladder (เบี้ยขยันขั้นบันได) for the pay period starting on startStr.
+ * The bonus in the salary of month M depends on the leave taken in CALENDAR month M−1 (1st – last day):
+ * ลากิจ 21 ก.ย. → the October salary's bonus is 0; ลาป่วย 6 เม.ย. → May is 0.
  * Walks every period from the start of the retention window up to that one:
- *  · a period with any leave whose type is NOT in attendanceKeepTypes (default: only ลาพักร้อน is kept),
- *    half days included, pays 0 and resets the ladder;
- *  · each clean period climbs one level: with 200,400,600,800 the first clean period after a reset pays 200,
+ *  · previous calendar month has any leave whose type is NOT in attendanceKeepTypes (default: only
+ *    ลาพักร้อน is kept), half days included → 0 and the ladder restarts;
+ *  · otherwise one level up: with 200,400,600,800 the first clean month after a reset pays 200,
  *    then 400, 600, 800, and stays at 800;
  *  · before any recorded leave everyone counts as clean, i.e. already at the top level.
- * Returns { bonus, disq, step (0 = reset), max (number of levels), nextBonus (next period if it stays clean) }.
+ * Returns { bonus, disq, step (0 = reset), max, nextBonus (next salary if this month stays clean),
+ *           evalStart, evalEnd (the calendar month whose leave decided this bonus) }.
  */
 function bonusFor_(leaves, s, startStr) {
   const sd = Math.min(28, Math.max(1, Math.floor(+s.periodStartDay || 15)));
@@ -1833,10 +1836,13 @@ function bonusFor_(leaves, s, startStr) {
   let step = levels.length;
   let st = periodStartOf_(s, firstKeptYear_() + '-01-01');
   for (let guard = 0; guard < 1200; guard++) {
-    const a = ymd_(st), b = ymd_(new Date(st.getFullYear(), st.getMonth() + 1, sd - 1));
-    const disq = breaks.some(l => !(l.endDate < a || l.startDate > b));
+    const a = ymd_(st), end = new Date(st.getFullYear(), st.getMonth() + 1, sd - 1);
+    // the calendar month before the salary month (the month this period ends in)
+    const wa = ymd_(new Date(end.getFullYear(), end.getMonth() - 1, 1)), wb = ymd_(new Date(end.getFullYear(), end.getMonth(), 0));
+    const disq = breaks.some(l => !(l.endDate < wa || l.startDate > wb));
     step = disq ? 0 : Math.min(levels.length, step + 1);
-    if (a >= startStr) return { bonus: amt(step), disq, step, max: levels.length, nextBonus: amt(Math.min(levels.length, step + 1)) };
+    if (a >= startStr) return { bonus: amt(step), disq, step, max: levels.length, nextBonus: amt(Math.min(levels.length, step + 1)),
+      evalStart: wa, evalEnd: wb };
     st = new Date(st.getFullYear(), st.getMonth() + 1, sd);
   }
   return { bonus: 0, disq: false, step: 0, max: levels.length, nextBonus: 0 };
@@ -1885,7 +1891,7 @@ function summary_(emp, s, hol, offset) {
     periodStart: pr.startStr, periodEnd: pr.endStr, offset: Math.floor(+offset) || 0,
     salaryFixed: round2_(income - deduct),
     otSum: round2_(otSum), otHours: round2_(otHours), otCount,
-    attendanceBonus: bonus, bonusDisqualified: disq, bonusStep: bl.step, bonusMax: bl.max, bonusNext: bl.nextBonus,
+    attendanceBonus: bonus, bonusDisqualified: disq, bonusStep: bl.step, bonusMax: bl.max, bonusNext: bl.nextBonus, bonusFrom: bl.evalStart,
     totalIncome: round2_(income - deduct + bonus + otSum),
     hourlyRate: round2_(computeHourly_(emp, s, pr.endStr)),
     leaveYear: +year, leaveUsed, leaveEntitled: emp.annualLeave,

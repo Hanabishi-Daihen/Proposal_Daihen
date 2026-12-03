@@ -1128,9 +1128,9 @@
             <div class="form-section">รอบเงินเดือน</div>
             <div class="field"><label for="set-period">วันเริ่มรอบ (1–28)</label><input type="number" id="set-period" class="input" min="1" max="28"/><span class="hint">15 = รอบ 15 → 14 ของเดือนถัดไป</span></div>
             <div class="form-section">เบี้ยขยันและวันลา</div>
-            <div class="field"><label for="set-bonus-levels">ระดับเบี้ยขยัน</label><input type="text" id="set-bonus-levels" class="input" placeholder="200,400,600,800"/><span class="hint">ขั้นบันได: รอบที่ไม่ลาได้ขั้นถัดไปทีละขั้น</span></div>
+            <div class="field"><label for="set-bonus-levels">ระดับเบี้ยขยัน</label><input type="text" id="set-bonus-levels" class="input" placeholder="200,400,600,800"/><span class="hint">ขั้นบันได: เดือนที่ไม่ลา เดือนถัดไปขึ้นทีละขั้น</span></div>
             <div class="field"><label for="set-bonus-cap">เพดานเบี้ยขยัน</label><input type="number" id="set-bonus-cap" class="input" min="0"/></div>
-            <div class="field full"><span class="label">ประเภทลาที่ไม่ตัดเบี้ยขยัน</span><div class="chips" id="set-bonus-excl"></div><span class="hint">ลาประเภทอื่น (รวมลาครึ่งวัน) → รอบนั้นได้ 0 แล้วรอบถัดไปเริ่มขั้นแรกใหม่</span></div>
+            <div class="field full"><span class="label">ประเภทลาที่ไม่ตัดเบี้ยขยัน</span><div class="chips" id="set-bonus-excl"></div><span class="hint">ลาประเภทอื่น (รวมลาครึ่งวัน) ในเดือนไหน → เบี้ยขยันของเงินเดือนเดือนถัดไปได้ 0 แล้วเริ่มขั้นแรกใหม่</span></div>
             <div class="field full"><span class="label">ประเภทลาที่หักจากสิทธิ์ลาพักผ่อน</span><div class="chips" id="set-annual-types"></div></div>
           </div>
           <div class="form-actions"><button class="btn btn-primary" data-act="settings-save">บันทึกการตั้งค่า</button></div>
@@ -1809,8 +1809,10 @@ function renderDashboard(s, history){
   $('d-ot-hours').textContent = hrs(s.otHours);
   $('d-rate').textContent = `ชั่วโมงละ ${money(s.hourlyRate)} ฿`;
   $('d-bonus').textContent = baht(s.attendanceBonus);
-  $('d-bonus-sub').textContent = s.bonusDisqualified ? `มีการลาในรอบนี้ · รอบหน้าเริ่มใหม่ที่ ${baht(s.bonusNext)}`
-    : s.bonusStep < s.bonusMax ? `ขั้นที่ ${s.bonusStep}/${s.bonusMax} · รอบหน้า ${baht(s.bonusNext)} ถ้าไม่ลา` : 'ขั้นสูงสุด';
+  // The bonus in this salary was decided by the leave of the previous calendar month (s.bonusFrom)
+  const fromM = s.bonusFrom ? TH_MF[+s.bonusFrom.slice(5, 7) - 1] : 'เดือนก่อน';
+  $('d-bonus-sub').textContent = s.bonusDisqualified ? `มีการลาเดือน${fromM} · เดือนถัดไปเริ่มใหม่ที่ ${baht(s.bonusNext)} ถ้าไม่ลา`
+    : s.bonusStep < s.bonusMax ? `ขั้นที่ ${s.bonusStep}/${s.bonusMax} · เดือนถัดไป ${baht(s.bonusNext)} ถ้าไม่ลา` : 'ขั้นสูงสุด';
   $('d-leave-bal').textContent = `${s.leaveBalance} วัน`;
   $('d-leave-used').textContent = `ใช้ไป ${s.leaveUsed} จาก ${s.leaveEntitled} วัน`;
 
@@ -2365,7 +2367,7 @@ function printSlip(){
     <div class="cols">
       <table><thead><tr><th>รายได้</th><th class="r">บาท</th></tr></thead><tbody>
         ${row('เงินเดือน', b.baseSalary)}${row('ค่า Skill', b.skillValue)}${row('เบี้ยเลี้ยง / ค่าตำแหน่ง', b.allowance)}${row('ค่าอาหาร', b.foodAllowance)}
-        ${row('เบี้ยขยัน' + (s.bonusDisqualified ? ' (มีการลา)' : s.bonusStep ? ` (ขั้น ${s.bonusStep}/${s.bonusMax})` : ''), b.attendanceBonus)}${row('ค่าล่วงเวลา (OT)', b.otSum)}
+        ${row('เบี้ยขยัน' + (s.bonusDisqualified ? ' (มีการลาเดือนก่อน)' : s.bonusStep ? ` (ขั้น ${s.bonusStep}/${s.bonusMax})` : ''), b.attendanceBonus)}${row('ค่าล่วงเวลา (OT)', b.otSum)}
         ${row('รวมรายได้', b.income, 'tot')}</tbody></table>
       <table><thead><tr><th>รายการหัก</th><th class="r">บาท</th></tr></thead><tbody>
         ${row('ประกันสังคม', b.socialSecurity)}${row(`กองทุนสำรองเลี้ยงชีพ (${b.providentPct}%)`, b.providentFund)}
