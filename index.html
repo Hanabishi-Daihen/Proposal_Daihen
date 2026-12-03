@@ -8,8 +8,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com"/>
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;700&family=Noto+Sans+Thai:wght@300;400;600;700&display=swap"/>
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css"/>
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.js"></script>
+  <!-- Icons and charts load in parallel instead of blocking the first paint (charts wait for them via whenChart) -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css" media="print" onload="this.media='all'"/>
+  <script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.js" onload="window.chartLoaded && window.chartLoaded()"></script>
   <style>
     /* ═══ Design tokens (DESIGN-apple.md) ═══ */
     :root{
@@ -1125,9 +1126,9 @@
             <div class="form-section">รอบเงินเดือน</div>
             <div class="field"><label for="set-period">วันเริ่มรอบ (1–28)</label><input type="number" id="set-period" class="input" min="1" max="28"/><span class="hint">15 = รอบ 15 → 14 ของเดือนถัดไป</span></div>
             <div class="form-section">เบี้ยขยันและวันลา</div>
-            <div class="field"><label for="set-bonus-levels">ระดับเบี้ยขยัน</label><input type="text" id="set-bonus-levels" class="input" placeholder="200,400,800"/></div>
+            <div class="field"><label for="set-bonus-levels">ระดับเบี้ยขยัน</label><input type="text" id="set-bonus-levels" class="input" placeholder="200,400,600,800"/><span class="hint">ขั้นบันได: รอบที่ไม่ลาได้ขั้นถัดไปทีละขั้น</span></div>
             <div class="field"><label for="set-bonus-cap">เพดานเบี้ยขยัน</label><input type="number" id="set-bonus-cap" class="input" min="0"/></div>
-            <div class="field full"><span class="label">ประเภทลาที่ทำให้เบี้ยขยันลดลง</span><div class="chips" id="set-bonus-excl"></div></div>
+            <div class="field full"><span class="label">ประเภทลาที่ไม่ตัดเบี้ยขยัน</span><div class="chips" id="set-bonus-excl"></div><span class="hint">ลาประเภทอื่น (รวมลาครึ่งวัน) → รอบนั้นได้ 0 แล้วรอบถัดไปเริ่มขั้นแรกใหม่</span></div>
             <div class="field full"><span class="label">ประเภทลาที่หักจากสิทธิ์ลาพักผ่อน</span><div class="chips" id="set-annual-types"></div></div>
           </div>
           <div class="form-actions"><button class="btn btn-primary" data-act="settings-save">บันทึกการตั้งค่า</button></div>
@@ -1154,6 +1155,21 @@
     <div class="tile parchment">
       <div class="wrap narrow" style="max-width:480px">
         <div class="tile-head"><h1 class="t-display">บัญชีของฉัน</h1><p class="t-tagline muted" style="font-weight:400" id="cp-who"></p></div>
+        <div class="card" style="margin-bottom:20px">
+          <h2 class="t-tagline card-title">ข้อมูลรายได้ของฉัน</h2>
+          <p class="t-caption muted" style="margin-bottom:16px">ใช้คำนวณค่า OT รายรับ และภาษี · เปลี่ยนเงินเดือนต้องระบุวันที่มีผล รายการก่อนวันนั้นยังคิดจากเงินเดือนเดิม</p>
+          <div class="form-grid">
+            <div class="field"><label for="my-salary">เงินเดือน</label><input type="number" min="0" id="my-salary" class="input"/></div>
+            <div class="field"><label for="my-skill">ค่า Skill</label><input type="number" min="0" id="my-skill" class="input"/></div>
+            <div class="field"><label for="my-allow">เบี้ยเลี้ยง / ค่าตำแหน่ง</label><input type="number" min="0" id="my-allow" class="input"/></div>
+            <div class="field"><label for="my-food">ค่าอาหาร</label><input type="number" min="0" id="my-food" class="input"/></div>
+            <div class="field"><label for="my-ssf">ประกันสังคม (฿)</label><input type="number" min="0" id="my-ssf" class="input"/></div>
+            <div class="field"><label for="my-pf">กองทุนฯ (%)</label><input type="number" min="0" max="100" step="0.1" id="my-pf" class="input"/></div>
+            <div class="field"><label for="my-annlv">สิทธิ์ลาพักผ่อน (วัน/ปี)</label><input type="number" min="0" id="my-annlv" class="input"/></div>
+          </div>
+          <p id="my-err" class="err-text hidden" role="alert"></p>
+          <div class="form-actions"><button class="btn btn-primary" data-act="my-save">บันทึกข้อมูลรายได้</button></div>
+        </div>
         <div class="card" style="margin-bottom:20px">
           <h2 class="t-tagline card-title">อีเมลสำหรับรีเซ็ตรหัสผ่าน</h2>
           <p class="t-caption muted" id="em-current" style="margin-bottom:16px"></p>
@@ -1780,7 +1796,8 @@ function renderDashboard(s, history){
   $('d-ot-hours').textContent = hrs(s.otHours);
   $('d-rate').textContent = `ชั่วโมงละ ${money(s.hourlyRate)} ฿`;
   $('d-bonus').textContent = baht(s.attendanceBonus);
-  $('d-bonus-sub').textContent = s.bonusDisqualified ? 'มีการลาที่ทำให้เบี้ยขยันลดลง' : 'ได้รับเต็มจำนวน';
+  $('d-bonus-sub').textContent = s.bonusDisqualified ? `มีการลาในรอบนี้ · รอบหน้าเริ่มใหม่ที่ ${baht(s.bonusNext)}`
+    : s.bonusStep < s.bonusMax ? `ขั้นที่ ${s.bonusStep}/${s.bonusMax} · รอบหน้า ${baht(s.bonusNext)} ถ้าไม่ลา` : 'ขั้นสูงสุด';
   $('d-leave-bal').textContent = `${s.leaveBalance} วัน`;
   $('d-leave-used').textContent = `ใช้ไป ${s.leaveUsed} จาก ${s.leaveEntitled} วัน`;
 
@@ -1866,8 +1883,13 @@ function renderYear(r){
   drawYearChart(r);
 }
 
+/** Run fn now if Chart.js is loaded, otherwise as soon as its deferred script arrives (latest call per chart wins) */
+const CHART_Q = new Map();
+function whenChart(key, fn){ if (typeof Chart !== 'undefined') return fn(); CHART_Q.set(key, fn); }
+window.chartLoaded = () => { CHART_Q.forEach(fn => { try { fn(); } catch(e){} }); CHART_Q.clear(); };
+
 function drawYearChart(r){
-  if (typeof Chart === 'undefined') return;
+  if (typeof Chart === 'undefined') return whenChart('year', () => drawYearChart(r));
   S.charts.year && S.charts.year.destroy();
   const o = chartBase();
   o.scales.y1 = {position:'right', beginAtZero:true, ticks:{color:'#7a7a7a'}, grid:{display:false}, border:{display:false}};
@@ -1922,7 +1944,7 @@ function chartBase(){
 }
 
 function drawHistoryChart(h){
-  if (typeof Chart === 'undefined') return;
+  if (typeof Chart === 'undefined') return whenChart('history', () => drawHistoryChart(h));
   S.charts.history && S.charts.history.destroy();
   const labels = h.map(x => { const d = parseD(x.end); return `${TH_M[d.getMonth()]} ${String(d.getFullYear()+543).slice(2)}`; });
   const o = chartBase();
@@ -2012,6 +2034,7 @@ async function submitOT(){
     if (S.editOT) return toast('แก้ไขรายการเดิมต้องเชื่อมต่ออินเทอร์เน็ต — บันทึกรายการใหม่ได้แม้ออฟไลน์', 'error');
     return queueOT(p);
   }
+  if (!S.editOT) return saveOTFast(p);
   await busy(async () => {
     let r;
     try { r = S.editOT ? await api('updateOT', S.editOT.id, p) : await api('saveOT', p); }
@@ -2329,7 +2352,7 @@ function printSlip(){
     <div class="cols">
       <table><thead><tr><th>รายได้</th><th class="r">บาท</th></tr></thead><tbody>
         ${row('เงินเดือน', b.baseSalary)}${row('ค่า Skill', b.skillValue)}${row('เบี้ยเลี้ยง / ค่าตำแหน่ง', b.allowance)}${row('ค่าอาหาร', b.foodAllowance)}
-        ${row('เบี้ยขยัน' + (s.bonusDisqualified ? ' (ลดระดับ)' : ''), b.attendanceBonus)}${row('ค่าล่วงเวลา (OT)', b.otSum)}
+        ${row('เบี้ยขยัน' + (s.bonusDisqualified ? ' (มีการลา)' : s.bonusStep ? ` (ขั้น ${s.bonusStep}/${s.bonusMax})` : ''), b.attendanceBonus)}${row('ค่าล่วงเวลา (OT)', b.otSum)}
         ${row('รวมรายได้', b.income, 'tot')}</tbody></table>
       <table><thead><tr><th>รายการหัก</th><th class="r">บาท</th></tr></thead><tbody>
         ${row('ประกันสังคม', b.socialSecurity)}${row(`กองทุนสำรองเลี้ยงชีพ (${b.providentPct}%)`, b.providentFund)}
@@ -2401,6 +2424,21 @@ function localOverlap(p, exceptId){
     .find(r => r.id !== exceptId && r.date === p.date && (([b1, b2]) => a1 < b2 && b1 < a2)(span(r))) || null;
 }
 
+/**
+ * New OT online: checked locally with the server's rules, shown in the table right away (tag "รอส่ง") and sent
+ * in the background with a reqId, so a retry never makes a second row. If the server still rejects it,
+ * oqFlush removes it and shows why. Edits stay synchronous.
+ */
+function saveOTFast(p){
+  const err = localOTCheck(p);
+  if (err) return toast(err, 'error');
+  const c = computeOTLocal(p), w = weekHours(p.date, c.hours);
+  oqAdd(p);
+  toast(w > WEEK_CAP ? `บันทึก OT แล้ว · สัปดาห์นี้รวม ${hrs(w)} ชม. เกิน ${WEEK_CAP} ชม.` : `บันทึก OT แล้ว · ${hrs(c.hours)} ชม. ≈ ${baht(c.otValue)}`, w > WEEK_CAP ? 'error' : 'ok');
+  clearOT(); renderPresets(); renderOTTable();
+  oqFlush(true);
+}
+
 function queueOT(p){
   const err = localOTCheck(p);
   if (err) return toast(err, 'error');
@@ -2409,25 +2447,35 @@ function queueOT(p){
   clearOT(); renderPresets(); renderOTTable();
 }
 
-let oqBusy = false;
-async function oqFlush(){
-  if (oqBusy || !S.token || isOffline() || !oqLoad().length) return;
+let oqBusy = false, oqAgain = false;
+/** quiet: the entries were just saved online (saveOTFast) — no "sent" toast, only refresh the table */
+async function oqFlush(quiet){
+  if (oqBusy){ oqAgain = true; return; }   // a save made while sending is picked up by the running loop
+  if (!S.token || isOffline() || !oqLoad().length) return;
   oqBusy = true;
-  let sent = 0;
+  let sent = 0, stop = false;
   const failed = [];
   try {
-    for (const item of oqLoad()){
-      try {
-        const r = await api('saveOT', item);
-        S.ot = r.data; sent++;
-      } catch(e){
-        if (e.transport || e.silent) break;   // still offline / session ended — keep the rest for later
-        failed.push(`${fmtDate(item.date)} ${item.startTime}–${item.endTime}: ${e.message}`);
+    do {
+      oqAgain = false;
+      for (const item of oqLoad()){
+        try {
+          const r = await api('saveOT', item);
+          S.ot = r.data; sent++;
+        } catch(e){
+          if (e.transport || e.silent){ stop = true; break; }   // still offline / session ended — keep the rest for later
+          failed.push(`${fmtDate(item.date)} ${item.startTime}–${item.endTime}: ${e.message}`);
+        }
+        oqSave(oqLoad().filter(x => x.reqId !== item.reqId));
       }
-      oqSave(oqLoad().filter(x => x.reqId !== item.reqId));
-    }
+    } while (oqAgain && !stop && oqLoad().length);
   } finally { oqBusy = false; renderNetPill(); }
-  if (sent){ toast(`ส่ง OT ที่บันทึกไว้ตอนออฟไลน์แล้ว ${sent} รายการ`); if (S.page === 'ot'){ renderPresets(); renderOTTable(); } }
+  if (sent){
+    VIEW_CACHE.clear();   // a summary fetched while the save was in flight is stale
+    if (!quiet) toast(`ส่ง OT ที่บันทึกไว้ตอนออฟไลน์แล้ว ${sent} รายการ`);
+    if (S.page === 'ot'){ renderPresets(); renderOTTable(); }
+    else if (S.page === 'dashboard' && typeof renderRecentOT === 'function') renderRecentOT();
+  }
   if (failed.length) dialog({title:'บางรายการส่งไม่สำเร็จ', html:`<p class="muted">รายการเหล่านี้ถูกระบบปฏิเสธและถูกนำออกจากคิว กรุณาบันทึกใหม่:</p><p>${failed.map(esc).join('<br/>')}</p>`, cancelText:'', confirmText:'รับทราบ'});
 }
 
@@ -2677,7 +2725,7 @@ function taxIncome(r, p){
   const avgOt = past.length ? past.reduce((s, x) => s + x.ot, 0) / past.length : 0;
   const future = r.periods.filter(x => x.future);
   const actual = {salary: fixedOf(done), ot: done.reduce((s, x) => s + x.ot, 0), bonus: done.reduce((s, x) => s + x.bonus, 0)};
-  const proj = {salary: fixedOf(future), ot: p.otMode === 'none' ? 0 : avgOt * future.length, bonus: pay.fullBonus * future.length};
+  const proj = {salary: fixedOf(future), ot: p.otMode === 'none' ? 0 : avgOt * future.length, bonus: future.reduce((s, x) => s + (x.projBonus !== undefined ? x.projBonus : pay.fullBonus), 0)};
   const income = actual.salary + actual.ot + actual.bonus + proj.salary + proj.ot + proj.bonus + extra;
   return {actual, proj, extra, income, months: future.length, done: done.length, avgOt, sso, ssoAuto, pf, pfAuto, wages};
 }
@@ -3300,7 +3348,7 @@ async function deleteHol(rowIndex){
 ════════════════════════════════════════════════ */
 const SET_FIELDS = {'set-days':'salaryDaysPerMonth', 'set-hpd':'hoursPerDay', 'set-otrate':'otRate', 'set-holnormal':'holidayNormalRate',
   'set-holot':'holidayOTRate', 'set-period':'periodStartDay', 'set-bonus-levels':'attendanceBonusLevels', 'set-bonus-cap':'attendanceBonusCap'};
-const SET_CHIPS = {'set-bonus-excl':'attendanceExcludeTypes', 'set-annual-types':'annualLeaveTypes'};
+const SET_CHIPS = {'set-bonus-excl':'attendanceKeepTypes', 'set-annual-types':'annualLeaveTypes'};
 
 function loadSettings(){
   return busy(async () => {
@@ -3366,11 +3414,36 @@ function openChangePwd(){
   ['cp-old','cp-new','cp-new2'].forEach(id => $(id).value = '');
   hideErr($('cp-err'));
   $('cp-who').textContent = `${S.emp.name} · ${S.emp.empId}`;
+  Object.entries(MY_FIELDS).forEach(([k, f]) => $('my-' + k).value = S.emp[f] ?? 0);
+  hideErr($('my-err'));
   $('em-new').value = S.emp.email || ''; $('em-pwd').value = ''; hideErr($('em-err'));
   $('em-current').innerHTML = S.emp.email
     ? `ใช้อีเมล <b style="color:var(--ink)">${esc(S.emp.email)}</b> รับรหัส 6 หลักเมื่อลืมรหัสผ่าน`
     : '<i class="fa-solid fa-triangle-exclamation"></i> ยังไม่ได้ลงทะเบียนอีเมล — ถ้าลืมรหัสผ่านจะต้องขอรหัสจากผู้ดูแลระบบ';
 }
+const MY_FIELDS = {salary:'baseSalary', skill:'skillValue', allow:'allowance', food:'foodAllowance', ssf:'socialSecurity', pf:'providentFund', annlv:'annualLeave'};
+async function doSaveMyProfile(){
+  const p = {}, err = $('my-err');
+  hideErr(err);
+  Object.entries(MY_FIELDS).forEach(([k, f]) => p[f] = $('my-' + k).value.trim());
+  if (Object.values(p).some(v => v !== '' && (isNaN(+v) || +v < 0))) return showErr(err, 'กรุณากรอกตัวเลขที่ไม่ติดลบ');
+  if (+p.providentFund > 100) return showErr(err, 'กองทุนฯ ต้องไม่เกิน 100%');
+  if (+p.baseSalary !== +S.emp.baseSalary){
+    const eff = await dialog({title:'เงินเดือนใหม่มีผลตั้งแต่วันที่?',
+      text:`${money(S.emp.baseSalary)} → ${money(+p.baseSalary)} บาท · OT และรายได้ก่อนวันที่นี้ยังคิดจากเงินเดือนเดิม`,
+      confirmText:'บันทึก', input:{type:'date', value:periodStartLocal(), validate:v => /^\d{4}-\d{2}-\d{2}$/.test(v) ? '' : 'กรุณาเลือกวันที่'}});
+    if (!eff) return;
+    p.salaryEffective = eff;
+  }
+  await busy(async () => {
+    const r = await api('updateMyProfile', p);
+    S.emp = r.emp;
+    if (r.salaryHistory) S.salaryHistory = r.salaryHistory;
+    if (r.ot) S.ot = r.ot;
+    toast(r.message); openChangePwd();
+  });
+}
+
 async function doSaveEmail(){
   const email = $('em-new').value.trim(), pw = $('em-pwd').value, err = $('em-err');
   hideErr(err);
@@ -3400,7 +3473,7 @@ const ACTIONS = {
   'show-register': () => showPanel('register'), 'show-login': () => showPanel('login'), 'show-forgot': () => showPanel('forgot'),
   'forgot-step': d => forgotStep(d.v), 'forgot-request': doForgotRequest, 'forgot-reset': doForgotReset,
   'forgot-email': doForgotEmail, 'forgot-mode': () => forgotMode(S.forgotMode === 'email' ? 'admin' : 'email'),
-  'email-save': doSaveEmail,
+  'email-save': doSaveEmail, 'my-save': doSaveMyProfile,
   'reset-issue': d => { const x = (S.lastResets || []).find(r => r.empId === d.id); issueReset(d.id, x && x.name); },
   'reset-dismiss': d => dismissReset(d.id),
   'toggle-pwd': (d, el) => { const i = $(d.for), show = i.type === 'password'; i.type = show ? 'text' : 'password'; el.innerHTML = `<i class="fa-solid ${show ? 'fa-eye-slash' : 'fa-eye'}"></i>`; },
@@ -3445,7 +3518,7 @@ const ACTIONS = {
   'settings-save': saveSettingsForm,
   'tax-save': saveTax,
   'print-slip': printSlip,
-  'oq-flush': oqFlush,
+  'oq-flush': () => oqFlush(),
   'oq-del': async d => {
     if (!await dialog({title:'ลบรายการที่รอส่ง?', text:'รายการนี้ยังไม่ได้ส่งเข้าระบบ จะถูกลบออกจากเครื่องนี้', confirmText:'ลบ', danger:true})) return;
     oqSave(oqLoad().filter(x => 'Q' + x.reqId !== d.id)); renderOTTable();

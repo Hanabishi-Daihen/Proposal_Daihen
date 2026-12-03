@@ -357,9 +357,10 @@ const SETTINGS_DEFAULTS = {
   holidayOTRate: 3,
   weekendDays: '0,6',
   periodStartDay: 15,
-  attendanceBonusLevels: '200,400,800',
+  attendanceBonusLevels: '200,400,600,800',   // ladder steps (เบี้ยขยันขั้นบันได)
   attendanceBonusCap: 800,
-  attendanceExcludeTypes: 'พักผ่อน',
+  attendanceKeepTypes: 'พักผ่อน',             // leave types that do NOT reset the ladder; every other type does
+  bonusRule: 'ladder',
   annualLeaveTypes: 'พักผ่อน'
 };
 const SETTINGS_NUMERIC = ['salaryDaysPerMonth', 'hoursPerDay', 'otRate', 'holidayNormalRate',
@@ -369,7 +370,15 @@ let SETTINGS_MEMO_ = null;
 function readSettings_() {
   if (SETTINGS_MEMO_) return SETTINGS_MEMO_;
   const m = Object.assign({}, SETTINGS_DEFAULTS);
-  cachedRows_('settings', ['key', 'value']).forEach(r => { if (r[0]) m[safeStr_(r[0])] = safeStr_(r[1]); });
+  let ladderSaved = false;
+  cachedRows_('settings', ['key', 'value']).forEach(r => {
+    if (!r[0]) return;
+    m[safeStr_(r[0])] = safeStr_(r[1]);
+    if (safeStr_(r[0]) === 'bonusRule') ladderSaved = true;
+  });
+  // Settings saved before the ladder rule still hold the old default levels → upgrade them once
+  if (!ladderSaved && m.attendanceBonusLevels === '200,400,800') m.attendanceBonusLevels = SETTINGS_DEFAULTS.attendanceBonusLevels;
+  delete m.attendanceExcludeTypes;   // replaced by attendanceKeepTypes (opposite meaning)
   return (SETTINGS_MEMO_ = m);
 }
 
@@ -889,6 +898,39 @@ function updateMyEmail(token, email, password) {
   });
 }
 
+/**
+ * Employee edits their own pay data: salary, skill, allowances, social security, provident fund, leave days.
+ * Takes effect at once. A new salary needs its effective date (salary history, same as the admin form)
+ * and every change is written to the audit log with the old and new values.
+ */
+const SELF_FIELDS = ['baseSalary', 'skillValue', 'allowance', 'foodAllowance', 'socialSecurity', 'providentFund', 'annualLeave'];
+function updateMyProfile(token, payload) {
+  return api_(() => {
+    const me = requireUser_(token);
+    const f = empFields_(Object.assign({}, payload, { name: me.name, email: me.email }));   // number checks only
+    return withLock_(() => {
+      const emp = freshEmp_(me.empId);
+      const changes = SELF_FIELDS.filter(k => f[k] !== emp[k]).map(k => k + ' ' + emp[k] + ' → ' + f[k]);
+      if (!changes.length) return { success: true, message: 'ไม่มีการเปลี่ยนแปลง', emp: publicEmp_(emp) };
+      let message = 'บันทึกข้อมูลรายได้แล้ว';
+      if (f.baseSalary !== emp.baseSalary) {
+        const eff = dstr_(payload && payload.salaryEffective);
+        if (!eff || eff <= SAL_BEGIN) throw new Error('กรุณาระบุวันที่เงินเดือนใหม่มีผล');
+        const latest = addSalaryEntry_(emp, emp.baseSalary, f.baseSalary, eff, emp.empId, payload.salaryNote);
+        message += ' · เงินเดือน ' + f.baseSalary.toLocaleString() + ' มีผลตั้งแต่ ' + thDate_(eff);
+        if (latest !== f.baseSalary) message += ' (เงินเดือนล่าสุดยังเป็น ' + latest.toLocaleString() + ' ตามรายการที่มีผลทีหลัง)';
+        f.baseSalary = latest;
+      }
+      SELF_FIELDS.forEach(k => emp[k] = f[k]);
+      writeEmp_(emp);
+      audit_(emp.empId, 'profile-self-edit', changes.join(', '));
+      const fresh = freshEmp_(emp.empId);
+      return { success: true, message, emp: publicEmp_(fresh), ot: otList_(fresh),
+        salaryHistory: salaryHist_(fresh.empId).map(x => ({ date: x.effectiveDate, baseSalary: x.baseSalary })) };
+    });
+  });
+}
+
 /** Admin: issue a reset code (works with or without a pending request) */
 function issueResetCode(token, empId) {
   return api_(() => {
@@ -1289,25 +1331,62 @@ function storeLocate_(kind, empId, id) {
   return { sh, row, year: m[1], createdAt: safeStr_(vals[STORE[kind].header.indexOf('createdAt')]) };
 }
 
+/**
+ * Fast save: everyone's slices of a year sheet as they are BEFORE a write — from the cache (one getAll),
+ * a full read only on a miss. After the write only the writer's slice is patched in memory (patchFresh_),
+ * so a save no longer re-reads the whole OT_/LEAVE_ sheet; commitDirty_ then caches all slices under the
+ * sheet's new version as before, so other users stay warm.
+ */
+function snapshotGroups_(kind, name) {
+  if (!sheetNames_().has(name)) return {};
+  const ids = readEmployees_().map(e => e.empId);
+  const g = slicesFor_(name, ids, sh => groupStore_(kind, sh), () => ids);
+  const copy = {};
+  Object.keys(g).forEach(k => copy[k] = g[k].slice());
+  return copy;
+}
+/** row = the values just written (null = deleted). Same parse as a sheet read, so the slice is identical. */
+function patchFresh_(kind, name, snap, empId, id, row) {
+  const list = snap[empId] || [], i = list.findIndex(o => o.id === id);
+  const obj = row ? STORE_PARSE[kind](row.map(v => (v === null || v === undefined) ? '' : String(v))) : null;
+  if (i >= 0) { if (obj) list[i] = obj; else list.splice(i, 1); }
+  else if (obj) list.push(obj);
+  snap[empId] = list;
+  FRESH_[name] = snap;   // markDirty_ (inside the write) cleared it; yearSlices_/commitDirty_ read it from here
+}
+
 /** Insert (no id) or update. A date moved to another year moves the row to that year's sheet. */
 function storeWrite_(kind, empId, id, year, build) {
+  const name = STORE[kind].prefix + year;
   if (!id) {
-    const nid = newId_(year);
-    appendRowText_(storeSheet_(kind, year), build(nid, nowStr_()));
+    const snap = snapshotGroups_(kind, name);
+    const nid = newId_(year), row = build(nid, nowStr_());
+    appendRowText_(storeSheet_(kind, year), row);
+    patchFresh_(kind, name, snap, empId, nid, row);
     return nid;
   }
   const loc = storeLocate_(kind, empId, id);
   const created = loc.createdAt || nowStr_();
-  if (loc.year === String(year)) { writeRowText_(loc.sh, loc.row, build(id, created)); return id; }
-  markDirty_(loc.sh.getName()); loc.sh.deleteRow(loc.row);
-  const nid = newId_(year);
-  appendRowText_(storeSheet_(kind, year), build(nid, created));
+  if (loc.year === String(year)) {
+    const snap = snapshotGroups_(kind, name), row = build(id, created);
+    writeRowText_(loc.sh, loc.row, row);
+    patchFresh_(kind, name, snap, empId, id, row);
+    return id;
+  }
+  const oldName = loc.sh.getName(), oldSnap = snapshotGroups_(kind, oldName), snap = snapshotGroups_(kind, name);
+  markDirty_(oldName); loc.sh.deleteRow(loc.row);
+  patchFresh_(kind, oldName, oldSnap, empId, id, null);
+  const nid = newId_(year), row = build(nid, created);
+  appendRowText_(storeSheet_(kind, year), row);
+  patchFresh_(kind, name, snap, empId, nid, row);
   return nid;
 }
 
 function storeDelete_(kind, empId, id) {
   const loc = storeLocate_(kind, empId, id);
-  markDirty_(loc.sh.getName()); loc.sh.deleteRow(loc.row);
+  const name = loc.sh.getName(), snap = snapshotGroups_(kind, name);
+  markDirty_(name); loc.sh.deleteRow(loc.row);
+  patchFresh_(kind, name, snap, empId, safeStr_(id), null);
 }
 
 function checkRetention_(dateStr) {
@@ -1636,15 +1715,39 @@ function periodRange_(s, offset) {
   return { start, end, startStr: ymd_(start), endStr: ymd_(end) };
 }
 
-/** Attendance bonus for one pay period: a disqualifying leave type inside it drops one level */
-function bonusFor_(leaves, s, startStr, endStr) {
-  const excl = csv_(s.attendanceExcludeTypes);
-  const disq = leaves.some(l => excl.indexOf(l.type) >= 0 && !(l.endDate < startStr || l.startDate > endStr));
-  const levels = csv_(s.attendanceBonusLevels).map(Number).filter(n => !isNaN(n)).sort((a, b) => a - b);
-  let bonus = disq ? (levels[Math.max(0, levels.length - 2)] || 0) : (levels[levels.length - 1] || 0);
+/** Start of the pay period that contains ds */
+function periodStartOf_(s, ds) {
+  const sd = Math.min(28, Math.max(1, Math.floor(+s.periodStartDay || 15))), d = parseYMD_(ds);
+  return new Date(d.getFullYear(), d.getMonth() - (d.getDate() < sd ? 1 : 0), sd);
+}
+
+/**
+ * Attendance bonus ladder (เบี้ยขยันขั้นบันได) for the pay period starting on startStr.
+ * Walks every period from the start of the retention window up to that one:
+ *  · a period with any leave whose type is NOT in attendanceKeepTypes (default: only ลาพักร้อน is kept),
+ *    half days included, pays 0 and resets the ladder;
+ *  · each clean period climbs one level: with 200,400,600,800 the first clean period after a reset pays 200,
+ *    then 400, 600, 800, and stays at 800;
+ *  · before any recorded leave everyone counts as clean, i.e. already at the top level.
+ * Returns { bonus, disq, step (0 = reset), max (number of levels), nextBonus (next period if it stays clean) }.
+ */
+function bonusFor_(leaves, s, startStr) {
+  const sd = Math.min(28, Math.max(1, Math.floor(+s.periodStartDay || 15)));
+  const levels = csv_(s.attendanceBonusLevels).map(Number).filter(n => !isNaN(n) && n >= 0).sort((a, b) => a - b);
   const cap = +s.attendanceBonusCap || 0;
-  if (cap > 0) bonus = Math.min(cap, bonus);
-  return { bonus, disq };
+  const amt = i => { const v = i > 0 ? (levels[i - 1] || 0) : 0; return cap > 0 ? Math.min(cap, v) : v; };
+  const keep = csv_(s.attendanceKeepTypes);
+  const breaks = leaves.filter(l => keep.indexOf(l.type) < 0);
+  let step = levels.length;
+  let st = periodStartOf_(s, firstKeptYear_() + '-01-01');
+  for (let guard = 0; guard < 1200; guard++) {
+    const a = ymd_(st), b = ymd_(new Date(st.getFullYear(), st.getMonth() + 1, sd - 1));
+    const disq = breaks.some(l => !(l.endDate < a || l.startDate > b));
+    step = disq ? 0 : Math.min(levels.length, step + 1);
+    if (a >= startStr) return { bonus: amt(step), disq, step, max: levels.length, nextBonus: amt(Math.min(levels.length, step + 1)) };
+    st = new Date(st.getFullYear(), st.getMonth() + 1, sd);
+  }
+  return { bonus: 0, disq: false, step: 0, max: levels.length, nextBonus: 0 };
 }
 
 /** The 12 pay periods whose END falls in `year` (start day 15 → Jan period = 15 Dec – 14 Jan) */
@@ -1680,7 +1783,7 @@ function summary_(emp, s, hol, offset) {
     if (annualTypes.indexOf(l.type) >= 0) leaveUsed += l.days;
   });
 
-  const { bonus, disq } = bonusFor_(leaves, s, pr.startStr, pr.endStr);
+  const bl = bonusFor_(leaves, s, pr.startStr), bonus = bl.bonus, disq = bl.disq;
 
   // Fixed pay from the salary in force at the end of this period (a raise shows up from its period on)
   const fp = fixedPay_(emp, pr.endStr);
@@ -1690,7 +1793,7 @@ function summary_(emp, s, hol, offset) {
     periodStart: pr.startStr, periodEnd: pr.endStr, offset: Math.floor(+offset) || 0,
     salaryFixed: round2_(income - deduct),
     otSum: round2_(otSum), otHours: round2_(otHours), otCount,
-    attendanceBonus: bonus, bonusDisqualified: disq,
+    attendanceBonus: bonus, bonusDisqualified: disq, bonusStep: bl.step, bonusMax: bl.max, bonusNext: bl.nextBonus,
     totalIncome: round2_(income - deduct + bonus + otSum),
     hourlyRate: round2_(computeHourly_(emp, s, pr.endStr)),
     leaveYear: +year, leaveUsed, leaveEntitled: emp.annualLeave,
@@ -1754,7 +1857,7 @@ function getYearSummary(token, year) {
       const future = p.start > today;
       const otSum = rows.reduce((a, r) => a + r.otValue, 0), otHours = rows.reduce((a, r) => a + r.hours, 0);
       rows.forEach(r => { const b = byType[r.dayType]; if (b) { b.hours += r.hours; b.amount += r.otValue; b.count++; } });
-      const bonus = future ? 0 : bonusFor_(leaves, s, p.start, p.end).bonus;
+      const bonus = future ? 0 : bonusFor_(leaves, s, p.start).bonus;
       return {
         month: p.month, start: p.start, end: p.end, future, current: p.start <= today && today <= p.end,
         otCount: rows.length, otHours: round2_(otHours), otSum: round2_(otSum), bonus,
@@ -1814,13 +1917,15 @@ function getTaxData(token, year) {
     if (year < first || year > now.getFullYear()) throw new Error('คำนวณได้ตั้งแต่ปี ' + (first + 543) + ' ถึงปีปัจจุบัน');
     const years = [year - 1, year].filter(y => y >= first);
     const ot = readOTRows_(emp.empId, years).map(r => Object.assign(r, computeOTForRow_(r, emp, s, hol)));
-    const leaves = readLeaveRows_(emp.empId, years);
+    const leaves = readLeaveRows_(emp.empId);   // the bonus ladder looks back over every kept year
     const today = ymd_(now);
     const periods = yearPeriods_(s, year).map(p => {
       const future = p.start > today;
+      const bl = bonusFor_(leaves, s, p.start);
       const otSum = ot.filter(r => r.date >= p.start && r.date <= p.end).reduce((a, r) => a + r.otValue, 0);
       return { month: p.month, start: p.start, end: p.end, future, current: p.start <= today && today <= p.end,
-        ot: round2_(otSum), bonus: future ? 0 : bonusFor_(leaves, s, p.start, p.end).bonus,
+        ot: round2_(otSum), bonus: future ? 0 : bl.bonus,
+        projBonus: bl.bonus,   // future periods: the ladder continues as if no further leave is taken
         base: salaryOn_(emp, p.end) };   // base salary of this period (a raise entered in advance shows up in its periods)
     });
     const levels = csv_(s.attendanceBonusLevels).map(Number).filter(n => !isNaN(n));
