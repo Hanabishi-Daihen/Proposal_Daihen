@@ -221,6 +221,7 @@
     /* ═══ Period nav ═══ */
     .period{display:inline-flex;align-items:center;gap:12px;margin-bottom:20px}
     .period-label{font-size:14px;font-weight:600;letter-spacing:-.224px;min-width:200px}
+    .pay-month{display:inline-flex;align-items:center;gap:6px;margin:4px 0 12px;padding:5px 14px;border-radius:var(--pill);background:var(--primary);color:#fff;font-size:14px;font-weight:600;letter-spacing:-.224px}
 
     /* ═══ Calendar ═══ */
     .cal-top{display:flex;align-items:center;justify-content:center;gap:16px;margin-bottom:8px}
@@ -569,6 +570,7 @@
           <span class="period-label" id="d-period">—</span>
           <button class="btn-icon" data-act="period" data-dir="1" id="d-next" aria-label="รอบถัดไป"><i class="fa-solid fa-chevron-right"></i></button>
         </div>
+        <div class="pay-month hidden" id="d-paymonth"></div>
         <h1 class="t-hero num" id="d-total">—</h1>
         <p class="t-lead muted" style="margin-top:12px" id="d-total-sub">รายรับสุทธิโดยประมาณ</p>
         <div class="cta-row">
@@ -1288,7 +1290,13 @@ function gsRaw(fn, ...args){
 /** Authenticated call: injects the session token and throws on success:false */
 async function api(fn, ...args){
   if (MUTATING.test(fn)) VIEW_CACHE.clear();   // any save makes cached summaries stale
-  const r = await gsRaw(fn, S.token, ...args);
+  let r = await gsRaw(fn, S.token, ...args);
+  // Busy (another save held the lock): nothing was written, so send again after a short random pause
+  for (let i = 0; r && r.retry && i < 3; i++){
+    await new Promise(ok => setTimeout(ok, 800 + Math.random() * 1500 * (i + 1)));
+    r = await gsRaw(fn, S.token, ...args);
+  }
+  if (r && r.retry) throw Object.assign(new Error(r.message), {retry:true});
   if (r && r.authError){ endSession(r.message); throw Object.assign(new Error(r.message), {silent:true}); }
   if (!r || r.success === false) throw new Error((r && r.message) || 'เกิดข้อผิดพลาด');
   return r;
@@ -1785,8 +1793,13 @@ function loadDashboard(){
     .then(() => prefetchView('getDashboard', [S.period - 1]));   // the ‹ previous-period click is then instant
 }
 
+/** A pay period is the salary of the month it ENDS in (15 พ.ย. – 14 ธ.ค. → เงินเดือนประจำเดือนธันวาคม) */
+function payMonthOf(endStr){ const d = parseD(endStr); return d ? `${TH_MF[d.getMonth()]} ${d.getFullYear() + 543}` : ''; }
+
 function renderDashboard(s, history){
   S.dashSummary = s;
+  $('d-paymonth').innerHTML = `<i class="fa-solid fa-calendar-check"></i> เงินเดือนประจำเดือน${payMonthOf(s.periodEnd)}`;
+  $('d-paymonth').classList.remove('hidden');
   $('d-period').textContent = `${fmtRange(s.periodStart, s.periodEnd)}${s.offset === 0 ? ' · รอบปัจจุบัน' : ''}`;
   $('d-next').disabled = s.offset >= 0;
   $('d-total').textContent = baht(s.totalIncome);
@@ -2346,7 +2359,7 @@ function printSlip(){
   const row = (l, v, cls = '') => `<tr class="${cls}"><td>${l}</td><td class="r">${docMoney(v)}</td></tr>`;
   const html = `
     <div class="doc-head"><div><div class="muted" style="font-size:9pt;letter-spacing:.08em">DAIHEN ELECTRIC CO., LTD.</div><h1>สลิปเงินเดือน (ประมาณการ)</h1></div>
-      <div class="r" style="font-size:10pt">รอบ ${fmtRange(s.periodStart, s.periodEnd)}<br/><span class="muted">พิมพ์เมื่อ ${docNow()}</span></div></div>
+      <div class="r" style="font-size:10pt"><b>เงินเดือนประจำเดือน${payMonthOf(s.periodEnd)}</b><br/>รอบ ${fmtRange(s.periodStart, s.periodEnd)}<br/><span class="muted">พิมพ์เมื่อ ${docNow()}</span></div></div>
     <div class="meta"><span class="muted">ชื่อ-สกุล</span><b>${esc(e.name)}</b><span class="muted">รหัสพนักงาน</span><b>${esc(e.empId)}</b>
       <span class="muted">ค่าแรงต่อชั่วโมง</span><b>${docMoney(s.hourlyRate)}</b><span class="muted">ชั่วโมง OT</span><b>${hrs(s.otHours)} ชม. (${s.otCount} รายการ)</b></div>
     <div class="cols">
@@ -2463,7 +2476,7 @@ async function oqFlush(quiet){
           const r = await api('saveOT', item);
           S.ot = r.data; sent++;
         } catch(e){
-          if (e.transport || e.silent){ stop = true; break; }   // still offline / session ended — keep the rest for later
+          if (e.transport || e.silent || e.retry){ stop = true; break; }   // offline / session ended / server busy — keep for later
           failed.push(`${fmtDate(item.date)} ${item.startTime}–${item.endTime}: ${e.message}`);
         }
         oqSave(oqLoad().filter(x => x.reqId !== item.reqId));
@@ -3037,7 +3050,7 @@ function renderAdminOverview(r){
     const data = [...r.data].sort((a, b) => b.otSum - a.otSum);
     const tH = data.reduce((a, e) => a + e.otHours, 0), tV = data.reduce((a, e) => a + e.otSum, 0);
     const tC = data.reduce((a, e) => a + e.otCount, 0), tL = data.reduce((a, e) => a + e.leaveDays, 0);
-    $('a-period').textContent = `${fmtRange(r.periodStart, r.periodEnd)}${r.offset === 0 ? ' · รอบปัจจุบัน' : ''}`;
+    $('a-period').textContent = `เงินเดือน${payMonthOf(r.periodEnd)} · ${fmtRange(r.periodStart, r.periodEnd)}${r.offset === 0 ? ' · รอบปัจจุบัน' : ''}`;
     $('a-next').disabled = r.offset >= 0;
     $('a-total').textContent = baht(tV);
     $('a-emp').textContent = data.length;
@@ -3368,6 +3381,11 @@ function loadSettings(){
 function renderStorage(st){
   const thai = y => y + 543;
   $('storage-policy').textContent = `เก็บข้อมูล OT และวันลาย้อนหลัง ${st.retentionYears} ปี (ปี ${thai(st.keptFrom)}–${thai(new Date().getFullYear())}) · ชีตของปีที่เก่ากว่านั้นจะถูกลบอัตโนมัติเมื่อขึ้นปีใหม่`;
+  if (st.cells){
+    const pct = st.cells / st.cellLimit * 100;
+    $('storage-policy').textContent += ` · ใช้พื้นที่ชีต ${st.cells.toLocaleString('th-TH')} จาก ${st.cellLimit.toLocaleString('th-TH')} ช่อง (${pct.toFixed(1)}%)`
+      + (pct > 70 ? ' — ใกล้เต็ม: ลบชีตสำรอง bak_ ที่ไม่ใช้แล้ว' : '');
+  }
   $('storage-sheets').innerHTML = st.sheets.length
     ? st.sheets.map(x => `<div class="storage-row"><span><b>${esc(x.name)}</b> <span class="muted t-caption">${x.kind === 'OT' ? 'OT' : 'วันลา'} ปี ${thai(x.year)}</span></span>
         <span class="num">${x.rows.toLocaleString('th-TH')} รายการ${x.year < st.keptFrom ? ' <span class="tag outline">รอลบ</span>' : ''}</span></div>`).join('')

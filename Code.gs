@@ -108,6 +108,7 @@ function api_(fn) {
   }
   catch (e) {
     if (e && e.authError) return { success: false, authError: true, message: 'เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่' };
+    if (e && e.retry) return { success: false, retry: true, message: e.message };   // busy: safe to send again
     const msg = (e && e.message) || String(e);
     // Our validation errors are plain Error; Google service failures (Sheets, Cache…) are "Exception"
     // → log them and append where they happened so they can be traced in Executions
@@ -122,7 +123,7 @@ function api_(fn) {
 
 function withLock_(fn) {
   const lock = LockService.getScriptLock();
-  if (!lock.tryLock(15000)) throw new Error('ระบบกำลังบันทึกข้อมูลอื่นอยู่ กรุณาลองใหม่อีกครั้ง');
+  if (!lock.tryLock(15000)) { const e = new Error('ระบบกำลังบันทึกข้อมูลอื่นอยู่ กรุณาลองใหม่อีกครั้ง'); e.retry = true; throw e; }
   IN_LOCK_ = true;
   try {
     const r = fn();
@@ -199,26 +200,40 @@ function sheetVer_(name) { return sheetVers_([name])[0]; }
 function markDirty_(name) { DIRTY_[name] = true; delete FRESH_[name]; WROTE_ = true; }
 function isDirty_(name) { return !!DIRTY_[name]; }
 
-/** Lock released: new versions for the written sheets (first, always), then the write-through slices */
+/**
+ * Lock released.
+ *  1. Sheets changed structurally: new sheet version (drops all their slices), then write-through of the
+ *     groups read in this lock (FRESH_), so the next reader is warm.
+ *  2. Person-level saves: each writer slice under a NEW person version — slice first, version second.
+ */
 function commitDirty_() {
   const names = Object.keys(DIRTY_);
-  if (!names.length) return;
-  const vers = {};
-  names.forEach(n => { VERS_[n] = Utilities.getUuid().slice(0, 8); vers[n] = VERS_[n]; });
-  names.forEach(n => cache_().put('sv_' + n, vers[n], verTtl_(n)));
-  const put = {};
-  let size = 0;
+  const put = {}, pvPut = {};
+  names.forEach(n => {
+    VERS_[n] = Utilities.getUuid().slice(0, 8);
+    cache_().put('sv_' + n, VERS_[n], verTtl_(n));
+  });
   names.forEach(n => {
     const fresh = FRESH_[n];
     if (!fresh) return;
-    Object.keys(fresh).forEach(k => {
-      const s = JSON.stringify(fresh[k]);
-      size += s.length;
-      if (s.length < 90000) put['u_' + vers[n] + '_' + n + '_' + k] = s;
+    const keys = Object.keys(fresh);
+    if (isPersonSheet_(n)) personVers_(keys.map(k => [n, k]));
+    keys.forEach(k => { const s = JSON.stringify(fresh[k]); if (s.length < 90000) put[sliceKey_(n, k)] = s; });
+  });
+  Object.keys(PDIRTY_).forEach(n => {
+    if (DIRTY_[n]) return;   // handled above (patches were applied to FRESH_)
+    sheetVer_(n);
+    Object.keys(PDIRTY_[n]).forEach(k => {
+      PV_[n + '|' + k] = Utilities.getUuid().slice(0, 8);
+      pvPut[pvKey_(n, k)] = PV_[n + '|' + k];
+      const s = JSON.stringify(PDIRTY_[n][k]), sk = sliceKey_(n, k);
+      SLICE_MEMO_[sk] = s;
+      if (s.length < 90000) put[sk] = s;
     });
   });
-  if (size && size < 2000000) { try { cache_().putAll(put, verTtl_(names[0])); } catch (e) {} }
-  DIRTY_ = {}; FRESH_ = {};
+  putChunks_(put, YEAR_CACHE_TTL);
+  putChunks_(pvPut, YEAR_CACHE_TTL);
+  DIRTY_ = {}; FRESH_ = {}; PDIRTY_ = {};
 }
 
 /** Admin: drop every cached sheet (after editing the spreadsheet by hand) */
@@ -667,8 +682,10 @@ function requireUser_(token) {
   // second (and last) batched call: the cached rows of the small sheets every request needs
   const small = ['employees', 'settings', 'holidays', MASTER_SHEET, SAL_SHEET];
   const vers = sheetVers_(small);
-  prefetch_(small.map((n, i) => 'r_' + vers[i] + '_' + n));
   const parts = raw.split('|'), empId = parts[0];
+  const y = new Date().getFullYear(), pv = [];
+  for (let i = y - RETENTION_YEARS + 1; i <= y + 1; i++) pv.push(pvKey_('OT_' + i, empId), pvKey_('LEAVE_' + i, empId));
+  prefetch_(small.map((n, i) => 'r_' + vers[i] + '_' + n).concat(pv));
   const emp = findEmployee_(empId);
   // parts[2] is missing on sessions made before the fingerprint existed → those log in again once
   if (!emp || !emp.active || emp.status !== 'active' || parts[2] !== pwFp_(emp)) { cache_().remove(key); throw authError_(); }
@@ -1235,41 +1252,103 @@ function rawRows_(sh) {
 
 function newId_(year) { return year + '-' + Utilities.getUuid().replace(/-/g, '').slice(0, 10); }
 
+// ── Per-person versions (OT_/LEAVE_ sheets) ─────────────────────────────────────────────────────────────
+// Scaling: a save changes ONE person's rows, so it bumps only that person's version ("pv_<sheet>_<empId>")
+// and caches their new slice under it. Everyone else's cached slices stay valid, so with many people saving
+// all day the cache no longer collapses into full-sheet reads (before: every save invalidated the whole
+// year for everybody). The sheet version still exists for structural changes — migration, employee
+// deletion, a hand edit + "รีเฟรชข้อมูลจากชีต" — which drop every slice of that sheet at once.
+// ATT_ sheets keep the sheet-level version only (an upload touches everybody anyway).
+// Slice key: u_<sheetVer>_<sheet>_<key>[_<personVer>]
+// Race note: a reader takes the person versions BEFORE it reads the sheet, and a writer stores the new
+// slice before the new version, so a stale read can only ever be cached under an outdated version.
+// ─────────────────────────────────────────────────────────────────────────────────────────────────────
+let PV_ = {};          // 'sheet|key' → person version (memo for this execution)
+let PDIRTY_ = {};      // sheet → { key: rows } — the writer's own slices patched in the current lock
+let SLICE_MEMO_ = {};  // slice cache key → JSON (one execution reads the same slice several times)
+
+function isPersonSheet_(n) { return /^(OT|LEAVE)_\d{4}$/.test(n); }
+function pvKey_(n, k) { return 'pv_' + n + '_' + k; }
+function sliceKey_(n, k) { return 'u_' + VERS_[n] + '_' + n + '_' + k + (isPersonSheet_(n) ? '_' + PV_[n + '|' + k] : ''); }
+function pDirty_(n, k) { return !!(PDIRTY_[n] && Object.prototype.hasOwnProperty.call(PDIRTY_[n], k)); }
+
+/** CacheService putAll in pieces (≤100 keys, ≤1.5 MB each) — large write-throughs never fail as one block */
+function putChunks_(obj, ttl) {
+  let part = {}, n = 0, size = 0;
+  const flush = () => { if (n) { try { cache_().putAll(part, ttl); } catch (e) { console.error(e); } } part = {}; n = 0; size = 0; };
+  Object.keys(obj).forEach(k => {
+    if (n >= 100 || size + obj[k].length > 1500000) flush();
+    part[k] = obj[k]; n++; size += obj[k].length;
+  });
+  flush();
+}
+
+/** Person versions for [sheet, key] pairs — one getAll per 100 (prefetched ones cost nothing); missing → new */
+function personVers_(pairs) {
+  const miss = pairs.filter(p => !PV_[p[0] + '|' + p[1]]), put = {};
+  for (let i = 0; i < miss.length; i += 100) {
+    const part = miss.slice(i, i + 100);
+    const want = part.map(p => pvKey_(p[0], p[1])).filter(k => !(k in PRE_));
+    const got = want.length ? cache_().getAll(want) : {};
+    part.forEach(p => {
+      const k = pvKey_(p[0], p[1]), v = (k in PRE_) ? PRE_[k] : got[k];
+      PV_[p[0] + '|' + p[1]] = v || (put[k] = Utilities.getUuid().slice(0, 8));
+    });
+  }
+  putChunks_(put, YEAR_CACHE_TTL);
+}
+
+/** Inside the lock: re-read this person's versions so two tabs saving one after the other can't race */
+function forgetPerson_(key) {
+  Object.keys(PV_).forEach(k => { if (k.slice(k.indexOf('|') + 1) === key) delete PV_[k]; });
+  Object.keys(PRE_).forEach(k => { if (k.indexOf('pv_') === 0 && k.slice(-key.length - 1) === '_' + key) delete PRE_[k]; });
+}
+
 /**
  * One person's slice of several year sheets (OT_/LEAVE_/ATT_).
- *  · All years come back from ONE CacheService getAll.
- *  · A miss reads that year sheet once and caches EVERY person's slice, so 30 people cost one read, not 30.
- *  · A sheet written in the current lock is read from the sheet; its groups are kept in FRESH_ and pushed
- *    to the cache under the new version when the lock is released (commitDirty_).
+ *  · All years come back from ONE CacheService getAll (person versions are prefetched with the session).
+ *  · A miss reads that year sheet once and caches EVERY person's slice, so 100 people cost one read, not 100.
+ *  · Inside a lock: the writer's patched slice (PDIRTY_), or for a structurally changed sheet the sheet itself.
  * group(sheet) → { key: rows }; knownKeys() → everyone who should get a (possibly empty) slice.
  */
 function yearSlices_(names, key, group, knownKeys) {
   const out = {};
   const live = names.filter(n => sheetNames_().has(n));
-  const clean = live.filter(n => !isDirty_(n));
+  const clean = live.filter(n => !isDirty_(n) && !pDirty_(n, key));
   sheetVers_(clean);
-  const got = clean.length ? cache_().getAll(clean.map(n => 'u_' + VERS_[n] + '_' + n + '_' + key)) : {};
+  personVers_(clean.filter(isPersonSheet_).map(n => [n, key]));
+  const want = clean.map(n => sliceKey_(n, key)).filter(k => !(k in SLICE_MEMO_));
+  const got = want.length ? cache_().getAll(want) : {};
   live.forEach(n => {
     if (isDirty_(n)) { out[n] = (FRESH_[n] || loadGroups_(n, group, knownKeys))[key] || []; return; }
-    const hit = got['u_' + VERS_[n] + '_' + n + '_' + key];
-    out[n] = hit != null ? JSON.parse(hit) : (loadGroups_(n, group, knownKeys)[key] || []);
+    if (pDirty_(n, key)) { out[n] = JSON.parse(JSON.stringify(PDIRTY_[n][key])); return; }
+    const sk = sliceKey_(n, key), hit = (sk in SLICE_MEMO_) ? SLICE_MEMO_[sk] : got[sk];
+    if (hit != null) { SLICE_MEMO_[sk] = hit; out[n] = JSON.parse(hit); }
+    else out[n] = loadGroups_(n, group, knownKeys)[key] || [];
   });
   return out;
 }
 
-/** Full read of one year sheet; every person's slice goes to the cache (or to FRESH_ if written in this lock) */
+/** Full read of one year sheet; every known person's slice goes to the cache (or to FRESH_ if changed in this lock) */
 function loadGroups_(n, group, knownKeys) {
-  const groups = group(ss_().getSheetByName(n));
-  knownKeys().forEach(k => { if (!groups[k]) groups[k] = []; });
-  if (isDirty_(n)) return (FRESH_[n] = groups);
-  const prefix = 'u_' + sheetVer_(n) + '_' + n + '_', put = {};
-  Object.keys(groups).forEach(k => { const s = JSON.stringify(groups[k]); if (s.length < 90000) put[prefix + k] = s; });
-  const keys = Object.keys(put);
-  for (let i = 0; i < keys.length; i += 100) {
-    const part = {};
-    keys.slice(i, i + 100).forEach(k => part[k] = put[k]);
-    try { cache_().putAll(part, YEAR_CACHE_TTL); } catch (e) {}
+  const known = knownKeys();
+  if (isDirty_(n)) {
+    const g = group(ss_().getSheetByName(n));
+    known.forEach(k => { if (!g[k]) g[k] = []; });
+    return (FRESH_[n] = g);
   }
+  sheetVer_(n);
+  if (isPersonSheet_(n)) personVers_(known.map(k => [n, k]));   // versions BEFORE the read (race note above)
+  const groups = group(ss_().getSheetByName(n));
+  known.forEach(k => { if (!groups[k]) groups[k] = []; });
+  const put = {};
+  Object.keys(groups).forEach(k => {
+    if (pDirty_(n, k)) return;                                     // cached under its new version at commit
+    if (isPersonSheet_(n) && !PV_[n + '|' + k]) return;           // not a current employee: nobody reads it
+    const s = JSON.stringify(groups[k]);
+    if (s.length < 90000) { const sk = sliceKey_(n, k); put[sk] = s; SLICE_MEMO_[sk] = s; }
+  });
+  putChunks_(put, YEAR_CACHE_TTL);
   return groups;
 }
 
@@ -1277,15 +1356,21 @@ function loadGroups_(n, group, knownKeys) {
 function slicesFor_(n, keys, group, knownKeys) {
   if (!sheetNames_().has(n)) return {};
   if (isDirty_(n)) return FRESH_[n] || loadGroups_(n, group, knownKeys);
-  const prefix = 'u_' + sheetVer_(n) + '_' + n + '_', out = {};
+  sheetVer_(n);
+  if (isPersonSheet_(n)) personVers_(keys.map(k => [n, k]));
+  const out = {};
   for (let i = 0; i < keys.length; i += 100) {
-    const got = cache_().getAll(keys.slice(i, i + 100).map(k => prefix + k));
-    for (const k of keys.slice(i, i + 100)) {
-      const hit = got[prefix + k];
-      if (hit == null) return loadGroups_(n, group, knownKeys);
+    const part = keys.slice(i, i + 100).filter(k => !pDirty_(n, k));
+    const want = part.map(k => sliceKey_(n, k)).filter(sk => !(sk in SLICE_MEMO_));
+    const got = want.length ? cache_().getAll(want) : {};
+    for (const k of part) {
+      const sk = sliceKey_(n, k), hit = (sk in SLICE_MEMO_) ? SLICE_MEMO_[sk] : got[sk];
+      if (hit == null) return loadGroups_(n, group, knownKeys);   // the read includes this lock's own writes
+      SLICE_MEMO_[sk] = hit;
       out[k] = JSON.parse(hit);
     }
   }
+  if (PDIRTY_[n]) Object.keys(PDIRTY_[n]).forEach(k => { out[k] = PDIRTY_[n][k]; });
   return out;
 }
 
@@ -1331,62 +1416,66 @@ function storeLocate_(kind, empId, id) {
   return { sh, row, year: m[1], createdAt: safeStr_(vals[STORE[kind].header.indexOf('createdAt')]) };
 }
 
-/**
- * Fast save: everyone's slices of a year sheet as they are BEFORE a write — from the cache (one getAll),
- * a full read only on a miss. After the write only the writer's slice is patched in memory (patchFresh_),
- * so a save no longer re-reads the whole OT_/LEAVE_ sheet; commitDirty_ then caches all slices under the
- * sheet's new version as before, so other users stay warm.
- */
-function snapshotGroups_(kind, name) {
-  if (!sheetNames_().has(name)) return {};
-  const ids = readEmployees_().map(e => e.empId);
-  const g = slicesFor_(name, ids, sh => groupStore_(kind, sh), () => ids);
-  const copy = {};
-  Object.keys(g).forEach(k => copy[k] = g[k].slice());
-  return copy;
+/** Write one row as text WITHOUT marking the whole sheet changed (person-level saves; see patchPerson_) */
+function putRowText_(sh, rowIndex, values) {
+  WROTE_ = true;
+  ensureRows_(sh, rowIndex);
+  const rg = sh.getRange(rowIndex, 1, 1, values.length);
+  setTextFormat_(rg);
+  rg.setValues([values.map(v => (v === null || v === undefined) ? '' : String(v))]);
 }
-/** row = the values just written (null = deleted). Same parse as a sheet read, so the slice is identical. */
-function patchFresh_(kind, name, snap, empId, id, row) {
-  const list = snap[empId] || [], i = list.findIndex(o => o.id === id);
+
+/**
+ * Fast save: the writer's slice is patched in memory (no re-read of the whole OT_/LEAVE_ sheet) and, when
+ * the lock is released, cached under a new PERSON version — nobody else's cache is touched.
+ * row = the values just written (null = deleted). Same parse as a sheet read, so the slice is identical.
+ */
+function patchPerson_(kind, n, empId, id, row) {
+  const list = pDirty_(n, empId) ? PDIRTY_[n][empId]
+    : (yearSlices_([n], empId, sh => groupStore_(kind, sh), () => readEmployees_().map(e => e.empId))[n] || []);
+  const i = list.findIndex(o => o.id === id);
   const obj = row ? STORE_PARSE[kind](row.map(v => (v === null || v === undefined) ? '' : String(v))) : null;
   if (i >= 0) { if (obj) list[i] = obj; else list.splice(i, 1); }
   else if (obj) list.push(obj);
-  snap[empId] = list;
-  FRESH_[name] = snap;   // markDirty_ (inside the write) cleared it; yearSlices_/commitDirty_ read it from here
+  (PDIRTY_[n] = PDIRTY_[n] || {})[empId] = list;
+  if (FRESH_[n]) FRESH_[n][empId] = list;   // the sheet also changed structurally in this lock
 }
 
 /** Insert (no id) or update. A date moved to another year moves the row to that year's sheet. */
 function storeWrite_(kind, empId, id, year, build) {
   const name = STORE[kind].prefix + year;
   if (!id) {
-    const snap = snapshotGroups_(kind, name);
-    const nid = newId_(year), row = build(nid, nowStr_());
-    appendRowText_(storeSheet_(kind, year), row);
-    patchFresh_(kind, name, snap, empId, nid, row);
+    const sh = storeSheet_(kind, year), nid = newId_(year), row = build(nid, nowStr_());
+    patchPerson_(kind, name, empId, '', null);                     // load the current slice before the write
+    putRowText_(sh, sh.getLastRow() + 1, row);
+    patchPerson_(kind, name, empId, nid, row);
     return nid;
   }
   const loc = storeLocate_(kind, empId, id);
   const created = loc.createdAt || nowStr_();
   if (loc.year === String(year)) {
-    const snap = snapshotGroups_(kind, name), row = build(id, created);
-    writeRowText_(loc.sh, loc.row, row);
-    patchFresh_(kind, name, snap, empId, id, row);
+    const row = build(id, created);
+    patchPerson_(kind, name, empId, '', null);
+    putRowText_(loc.sh, loc.row, row);
+    patchPerson_(kind, name, empId, id, row);
     return id;
   }
-  const oldName = loc.sh.getName(), oldSnap = snapshotGroups_(kind, oldName), snap = snapshotGroups_(kind, name);
-  markDirty_(oldName); loc.sh.deleteRow(loc.row);
-  patchFresh_(kind, oldName, oldSnap, empId, id, null);
-  const nid = newId_(year), row = build(nid, created);
-  appendRowText_(storeSheet_(kind, year), row);
-  patchFresh_(kind, name, snap, empId, nid, row);
+  const oldName = loc.sh.getName();
+  patchPerson_(kind, oldName, empId, '', null);
+  WROTE_ = true; loc.sh.deleteRow(loc.row);
+  patchPerson_(kind, oldName, empId, id, null);
+  const sh = storeSheet_(kind, year), nid = newId_(year), row = build(nid, created);
+  patchPerson_(kind, name, empId, '', null);
+  putRowText_(sh, sh.getLastRow() + 1, row);
+  patchPerson_(kind, name, empId, nid, row);
   return nid;
 }
 
 function storeDelete_(kind, empId, id) {
-  const loc = storeLocate_(kind, empId, id);
-  const name = loc.sh.getName(), snap = snapshotGroups_(kind, name);
-  markDirty_(name); loc.sh.deleteRow(loc.row);
-  patchFresh_(kind, name, snap, empId, safeStr_(id), null);
+  const loc = storeLocate_(kind, empId, id), name = loc.sh.getName();
+  patchPerson_(kind, name, empId, '', null);
+  WROTE_ = true; loc.sh.deleteRow(loc.row);
+  patchPerson_(kind, name, empId, safeStr_(id), null);
 }
 
 function checkRetention_(dateStr) {
@@ -1456,15 +1545,18 @@ function previewOT(token, payload, exceptId) {
 function writeOT_(emp, id, payload, reqId) {
   const row = cleanOT_(payload);
   const reqKey = reqId ? 'otreq_' + emp.empId + '_' + reqId : '';
-  return withLock_(() => {
-    if (reqKey && cache_().get(reqKey)) return { success: true, duplicate: true, message: 'รายการนี้บันทึกไว้แล้ว', data: otList_(emp) };
+  const res = withLock_(() => {
+    if (reqKey && cache_().get(reqKey)) return { success: true, duplicate: true, message: 'รายการนี้บันทึกไว้แล้ว' };
+    forgetPerson_(emp.empId);
     const comp = checkOT_(emp, row, safeStr_(id));
     storeWrite_('OT', emp.empId, id, row.date.slice(0, 4), (nid, created) =>
       [nid, emp.empId, row.date, row.startTime, row.endTime, comp.hours, comp.otValue, row.note, created, nowStr_()]);
     if (reqKey) cache_().put(reqKey, '1', 21600);
     const note = comp.inWorkHours > 0 ? ' (ไม่นับเวลาทำงานปกติ ' + comp.inWorkHours + ' ชม.)' : '';
-    return { success: true, message: (id ? 'แก้ไข OT แล้ว' : 'บันทึก OT แล้ว') + note, comp, data: otList_(emp) };
+    return { success: true, message: (id ? 'แก้ไข OT แล้ว' : 'บันทึก OT แล้ว') + note, comp };
   });
+  res.data = otList_(emp);   // outside the lock: other people's saves don't wait for this (served from the new cache)
+  return res;
 }
 
 function saveOT(token, payload) {
@@ -1478,10 +1570,8 @@ function updateOT(token, id, payload) {
 function deleteOT(token, id) {
   return api_(() => {
     const emp = requireUser_(token);
-    return withLock_(() => {
-      storeDelete_('OT', emp.empId, id);
-      return { success: true, message: 'ลบรายการ OT แล้ว', data: otList_(emp) };
-    });
+    withLock_(() => { forgetPerson_(emp.empId); storeDelete_('OT', emp.empId, id); });
+    return { success: true, message: 'ลบรายการ OT แล้ว', data: otList_(emp) };
   });
 }
 
@@ -1517,13 +1607,14 @@ function fetchLeave(token) {
 
 function writeLeave_(emp, id, payload) {
   const row = cleanLeave_(payload);
-  return withLock_(() => {
+  withLock_(() => {
+    forgetPerson_(emp.empId);
     const dup = leaveOverlap_(readLeaveRows_(emp.empId), row, safeStr_(id));
     if (dup) throw new Error('ช่วงวันที่ซ้อนกับการลา ' + dup.type + ' (' + dup.startDate + ')');
     storeWrite_('LEAVE', emp.empId, id, row.startDate.slice(0, 4), (nid, created) =>
       [nid, emp.empId, row.startDate, row.endDate, row.days, row.type, row.note, created, nowStr_()]);
-    return { success: true, message: id ? 'แก้ไขวันลาแล้ว' : 'บันทึกวันลาแล้ว', data: readLeaveRows_(emp.empId) };
   });
+  return { success: true, message: id ? 'แก้ไขวันลาแล้ว' : 'บันทึกวันลาแล้ว', data: readLeaveRows_(emp.empId) };
 }
 
 function saveLeave(token, payload) {
@@ -1537,10 +1628,8 @@ function updateLeave(token, id, payload) {
 function deleteLeave(token, id) {
   return api_(() => {
     const emp = requireUser_(token);
-    return withLock_(() => {
-      storeDelete_('LEAVE', emp.empId, id);
-      return { success: true, message: 'ลบรายการวันลาแล้ว', data: readLeaveRows_(emp.empId) };
-    });
+    withLock_(() => { forgetPerson_(emp.empId); storeDelete_('LEAVE', emp.empId, id); });
+    return { success: true, message: 'ลบรายการวันลาแล้ว', data: readLeaveRows_(emp.empId) };
   });
 }
 
@@ -1656,9 +1745,12 @@ function storageStatus_() {
     keptFrom: firstKeptYear_(),
     sheets: years.sort((a, b) => b.year - a.year || a.kind.localeCompare(b.kind)),
     legacy: legacyEmpIds_(),
-    backups: Array.from(sheetNames_()).filter(n => n.indexOf('bak_') === 0).sort()
+    backups: Array.from(sheetNames_()).filter(n => n.indexOf('bak_') === 0).sort(),
+    cells: ss.getSheets().reduce((a, sh) => a + sh.getMaxRows() * sh.getMaxColumns(), 0),
+    cellLimit: CELL_LIMIT
   };
 }
+const CELL_LIMIT = 10000000;   // Google Sheets: cells per spreadsheet (all sheets, empty cells included)
 
 function fetchStorageStatus(token) {
   return api_(() => { requireAdmin_(token); return storageStatus_(); });
@@ -2533,8 +2625,9 @@ function attAppend_(rows, baseRows) {
   let last = props_().getProperty('att_last_date') || '';
   Object.keys(byYear).forEach(y => {
     const seen = new Set();
+    let g = null;
     if (!baseRows) {
-      const g = attGroups_(y);
+      g = attGroups_(y);
       Object.keys(g).forEach(c => g[c].forEach(x => seen.add(c + '|' + x[0] + '|' + x[1])));
     } else if (baseRows[y] > 0) {
       ss_().getSheetByName(ATT_PREFIX + y).getRange(2, 1, baseRows[y], 3).getValues()
@@ -2548,6 +2641,14 @@ function attAppend_(rows, baseRows) {
     });
     for (let i = 0; i < fresh.length; i += 20000) appendRowsText_(attSheet_(y), fresh.slice(i, i + 20000));
     res.added += fresh.length;
+    if (g && fresh.length) {
+      // Upload pays for the cache refill (admin waits anyway) instead of the first employee who opens a page:
+      // the groups were read above for duplicate checks — add the new swipes and hand them to commitDirty_
+      fresh.forEach(r => (g[r[0]] = g[r[0]] || []).push([r[1], r[2], r[4]]));
+      Object.values(readMaster_()).forEach(m => { if (!g[m.code]) g[m.code] = []; });
+      readEmployees_().forEach(e => { const c = codeFor_(e.empId); if (!g[c]) g[c] = []; });
+      FRESH_[ATT_PREFIX + y] = g;
+    }
     fresh.forEach(r => { if (r[1] > last) last = r[1]; });
   });
   if (last) props_().setProperty('att_last_date', last);
