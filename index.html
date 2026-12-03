@@ -166,6 +166,13 @@
     .seg button{padding:7px 16px;border-radius:var(--pill);font-size:14px;letter-spacing:-.224px;color:var(--ink-80)}
     .seg button.on{background:var(--canvas);color:var(--ink);font-weight:600;box-shadow:0 0 0 1px var(--hairline)}
     .seg button[disabled]{opacity:.4;cursor:not-allowed}
+    #bulk-table{table-layout:fixed}
+    #bulk-table th:nth-child(1){width:24%} #bulk-table th:nth-child(2),#bulk-table th:nth-child(3){width:16%}
+    #bulk-table th:nth-child(4){width:16%} #bulk-table th:nth-child(6){width:44px}
+    #bulk-table .input{padding:8px 8px;font-size:14px;min-width:0;width:100%}
+    #bulk-table td{padding:8px 4px;font-size:13px;line-height:1.35;overflow-wrap:anywhere}
+    #bulk-table td.bk-calc .tag{margin-right:4px}
+    #bulk-table .bk-err{display:block;color:var(--danger, #d70015);font-size:12px;margin-top:4px}
 
     .preview{margin-top:20px;padding:14px 18px;border-radius:var(--r-md);background:var(--parchment);font-size:14px;letter-spacing:-.224px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;min-height:50px}
     .preview b{font-size:17px;letter-spacing:-.374px}
@@ -357,6 +364,14 @@
       .subnav-links{order:3;width:100%}
       .subnav-links:empty{display:none}
       .chart-box{height:240px}
+      /* bulk OT rows → compact 2-column cards: date | start end | note | value + delete */
+      #bulk-table tr{display:grid!important;grid-template-columns:1fr 1fr;gap:8px 10px;padding:14px 0}
+      #bulk-table td{display:block!important;padding:0!important;text-align:left;width:auto}
+      #bulk-table td[data-label]::before{display:block;margin-bottom:3px;font-size:12px}
+      #bulk-table td:nth-child(1),#bulk-table td:nth-child(4){grid-column:1 / -1}
+      #bulk-table td.bk-calc{grid-column:1;align-self:center}
+      #bulk-table td.bk-calc::before{display:none!important}
+      #bulk-table td.actions{grid-column:2;justify-self:end;align-self:center}
       /* table → list */
       .tbl thead{display:none}
       .tbl,.tbl tbody,.tbl tfoot,.tbl tr,.tbl td{display:block;width:100%}
@@ -685,6 +700,11 @@
           <p class="t-tagline muted" style="font-weight:400">ระบบคำนวณค่า OT ตามประเภทวันให้อัตโนมัติ</p>
         </div>
         <div class="card">
+          <div class="seg" id="ot-mode" role="tablist" aria-label="รูปแบบการบันทึก" style="margin-bottom:20px">
+            <button type="button" class="on" data-act="ot-mode" data-v="single">วันเดียว</button>
+            <button type="button" data-act="ot-mode" data-v="bulk">หลายวัน (ย้อนหลัง)</button>
+          </div>
+          <div id="ot-single">
           <div class="form-grid">
             <div class="field full"><label for="ot-date">วันที่ <span class="req">*</span></label><input type="date" id="ot-date" class="input ot-input"/></div>
             <div class="field"><label for="ot-start">เวลาเริ่ม <span class="req">*</span></label><input type="time" id="ot-start" class="input ot-input"/></div>
@@ -699,6 +719,29 @@
           <div class="form-actions">
             <button class="btn btn-primary" data-act="submit-ot" id="ot-submit">บันทึก</button>
             <button class="btn btn-secondary" data-act="clear-ot" id="ot-cancel">ล้าง</button>
+          </div>
+          </div>
+          <div id="ot-bulk" class="hidden">
+            <p class="t-caption muted" style="margin-bottom:16px">สำหรับบันทึกย้อนหลังหลายวัน: เลือกช่วงวันที่และเวลา กด "เพิ่มรายการ" แล้วแก้เวลาแต่ละวันได้ก่อนบันทึก (ครั้งละไม่เกิน 31 รายการ)</p>
+            <div class="form-grid">
+              <div class="field"><label for="bk-from">ตั้งแต่วันที่</label><input type="date" id="bk-from" class="input"/></div>
+              <div class="field"><label for="bk-to">ถึงวันที่</label><input type="date" id="bk-to" class="input"/></div>
+              <div class="field"><label for="bk-start">เวลาเริ่ม</label><input type="time" id="bk-start" class="input"/></div>
+              <div class="field"><label for="bk-end">เวลาสิ้นสุด</label><input type="time" id="bk-end" class="input"/></div>
+              <div class="field"><label for="bk-days">วันที่จะเพิ่ม</label><select id="bk-days" class="input"><option value="work">เฉพาะวันทำงาน</option><option value="off">เฉพาะวันหยุด</option><option value="all">ทุกวัน</option></select></div>
+              <div class="field"><label for="bk-note">หมายเหตุ (ทุกรายการ)</label><input type="text" id="bk-note" class="input" maxlength="200" placeholder="ไม่บังคับ"/></div>
+              <div class="field full"><span class="label">ช่วงเวลาที่ใช้บ่อย</span><div class="chips" id="bk-presets"></div></div>
+            </div>
+            <div class="form-actions">
+              <button class="btn btn-secondary" data-act="bulk-gen"><i class="fa-solid fa-calendar-plus"></i> เพิ่มรายการ</button>
+              <button class="btn btn-pearl" data-act="bulk-add"><i class="fa-solid fa-plus"></i> เพิ่มทีละวัน</button>
+            </div>
+            <table class="tbl" id="bulk-table" style="margin-top:20px"></table>
+            <div class="preview" id="bulk-sum"></div>
+            <div class="form-actions">
+              <button class="btn btn-primary" data-act="bulk-save" id="bulk-save">บันทึกทั้งหมด</button>
+              <button class="btn btn-secondary" data-act="bulk-clear">ล้างรายการ</button>
+            </div>
           </div>
         </div>
       </div>
@@ -1298,7 +1341,7 @@ async function api(fn, ...args){
   }
   if (r && r.retry) throw Object.assign(new Error(r.message), {retry:true});
   if (r && r.authError){ endSession(r.message); throw Object.assign(new Error(r.message), {silent:true}); }
-  if (!r || r.success === false) throw new Error((r && r.message) || 'เกิดข้อผิดพลาด');
+  if (!r || r.success === false) throw Object.assign(new Error((r && r.message) || 'เกิดข้อผิดพลาด'), {result:r});
   return r;
 }
 
@@ -2095,6 +2138,7 @@ function renderOTTable(){
 
 function editOT(id){
   const r = S.ot.find(x => x.id === id); if (!r) return;
+  setOTMode('single');
   S.editOT = r;
   $('ot-date').value = r.date; $('ot-start').value = r.startTime; $('ot-end').value = r.endTime; $('ot-note').value = r.note || '';
   $('ot-form-title').textContent = 'แก้ไข OT';
@@ -2452,6 +2496,120 @@ function saveOTFast(p){
   toast(w > WEEK_CAP ? `บันทึก OT แล้ว · สัปดาห์นี้รวม ${hrs(w)} ชม. เกิน ${WEEK_CAP} ชม.` : `บันทึก OT แล้ว · ${hrs(c.hours)} ชม. ≈ ${baht(c.otValue)}`, w > WEEK_CAP ? 'error' : 'ok');
   clearOT(); renderPresets(); renderOTTable();
   oqFlush(true);
+}
+
+/* ── Bulk OT (several days at once, e.g. catching up on forgotten days) ──
+   Rows live in S.bulk; every row is checked here with the server's rules (OT hours, overlap with saved,
+   queued and other rows) and again by saveOTBatch, which writes all rows or none. */
+const BULK_MAX = 31;
+let bulkSeq = 0;
+function setOTMode(m){
+  document.querySelectorAll('#ot-mode button').forEach(b => b.classList.toggle('on', b.dataset.v === m));
+  $('ot-single').classList.toggle('hidden', m !== 'single');
+  $('ot-bulk').classList.toggle('hidden', m !== 'bulk');
+  if (m === 'bulk'){
+    if (S.editOT) clearOT();
+    S.bulk = S.bulk || [];
+    if (!$('bk-to').value){ const t = new Date(); $('bk-to').value = ymd(t); t.setDate(t.getDate() - 6); $('bk-from').value = ymd(t); }
+    $('bk-presets').innerHTML = OT_PRESETS.map(p => `<button type="button" class="chip" data-act="bulk-preset" data-s="${p.s}" data-e="${p.e}">${p.s}–${p.e}${p.holiday ? '<small>วันหยุด</small>' : ''}</button>`).join('');
+    renderBulk();
+  }
+}
+function bulkCheck(r){
+  if (!r.date || !r.startTime || !r.endTime) return 'กรอกวันที่และเวลาให้ครบ';
+  if (r.startTime === r.endTime) return 'เวลาเริ่มและสิ้นสุดต้องไม่เท่ากัน';
+  const kept = S.keptFrom || new Date().getFullYear() - 2;
+  if (+r.date.slice(0, 4) < kept) return `บันทึกได้ตั้งแต่ปี ${kept + 543}`;
+  const err = localOTCheck(r);
+  if (err) return err;
+  const span = x => { const a = +x.startTime.slice(0, 2) * 60 + +x.startTime.slice(3); let b = +x.endTime.slice(0, 2) * 60 + +x.endTime.slice(3); if (b <= a) b += 1440; return [a, b]; };
+  const [a1, a2] = span(r);
+  const twin = S.bulk.find(o => o !== r && o.date === r.date && o.startTime && o.endTime && (([b1, b2]) => a1 < b2 && b1 < a2)(span(o)));
+  return twin ? `ซ้อนกับอีกแถว (${twin.startTime}–${twin.endTime})` : '';
+}
+function bulkCalcCell(r){
+  const c = r.date && r.startTime && r.endTime ? computeOTLocal(r) : null;
+  const err = r.serverErr || bulkCheck(r);
+  return `${r.date ? dayTag(dayTypeOf(r.date)) : ''} ${c && c.hours > 0 ? `<b>${hrs(c.hours)} ชม. ≈ ${baht(c.otValue)}</b>` : ''}${err ? `<span class="bk-err"><i class="fa-solid fa-circle-exclamation"></i> ${esc(err)}</span>` : ''}`;
+}
+function renderBulk(){
+  const rows = S.bulk || [];
+  $('bulk-table').innerHTML = rows.length
+    ? `<thead><tr><th>วันที่</th><th>เริ่ม</th><th>สิ้นสุด</th><th>หมายเหตุ</th><th>ค่า OT โดยประมาณ</th><th></th></tr></thead><tbody>${rows.map(r => `<tr data-bk="${r.key}">
+        <td data-label="วันที่"><input type="date" class="input" data-bk-f="date" value="${esc(r.date)}"/></td>
+        <td data-label="เริ่ม"><input type="time" class="input" data-bk-f="startTime" value="${esc(r.startTime)}"/></td>
+        <td data-label="สิ้นสุด"><input type="time" class="input" data-bk-f="endTime" value="${esc(r.endTime)}"/></td>
+        <td data-label="หมายเหตุ"><input type="text" class="input" maxlength="200" data-bk-f="note" value="${esc(r.note)}" placeholder="—"/></td>
+        <td data-label="ค่า OT" class="bk-calc">${bulkCalcCell(r)}</td>
+        <td class="actions"><button class="btn-icon danger" data-act="bulk-del" data-key="${r.key}" aria-label="ลบแถวนี้"><i class="fa-solid fa-xmark"></i></button></td>
+      </tr>`).join('')}</tbody>`
+    : emptyRow(6, 'ยังไม่มีรายการ — เลือกช่วงวันที่แล้วกด "เพิ่มรายการ"');
+  renderBulkSum();
+}
+function renderBulkSum(){
+  const rows = S.bulk || [], bad = rows.filter(r => r.serverErr || bulkCheck(r)).length;
+  const calc = rows.map(r => (r.date && r.startTime && r.endTime && computeOTLocal(r)) || {hours:0, otValue:0});
+  const h = calc.reduce((s, c) => s + (c.hours > 0 ? c.hours : 0), 0), v = calc.reduce((s, c) => s + (c.hours > 0 ? c.otValue : 0), 0);
+  $('bulk-sum').innerHTML = rows.length
+    ? `${rows.length} รายการ · รวม <b>${hrs(h)} ชม. ≈ ${baht(v)}</b>${bad ? ` · <span style="color:var(--danger, #d70015)">ต้องแก้ ${bad} แถว</span>` : ''}`
+    : '<span class="muted">ยังไม่มีรายการ</span>';
+  $('bulk-save').disabled = !rows.length;
+  $('bulk-save').textContent = rows.length ? `บันทึกทั้งหมด ${rows.length} รายการ` : 'บันทึกทั้งหมด';
+}
+function bulkAddRow(r){
+  if (S.bulk.length >= BULK_MAX){ toast(`บันทึกได้ครั้งละไม่เกิน ${BULK_MAX} รายการ`, 'error'); return false; }
+  S.bulk.push(Object.assign({key:'k' + (++bulkSeq), date:'', startTime:'', endTime:'', note:''}, r));
+  return true;
+}
+function bulkGenerate(){
+  const from = parseD($('bk-from').value), to = parseD($('bk-to').value), st = $('bk-start').value, et = $('bk-end').value, mode = $('bk-days').value;
+  if (!from || !to) return toast('กรุณาเลือกช่วงวันที่', 'error');
+  if (to < from) return toast('วันที่สิ้นสุดต้องไม่ก่อนวันที่เริ่ม', 'error');
+  if (!st || !et) return toast('กรุณากรอกเวลาเริ่มและเวลาสิ้นสุด', 'error');
+  const todayStr = today();
+  let added = 0, skipped = 0;
+  for (const d = new Date(from); d <= to; d.setDate(d.getDate() + 1)){
+    const ds = ymd(d);
+    if (ds > todayStr) break;                                        // no OT in the future
+    const off = isOffDay(ds);
+    if ((mode === 'work' && off) || (mode === 'off' && !off)) continue;
+    if (S.bulk.some(r => r.date === ds && r.startTime === st && r.endTime === et)){ skipped++; continue; }
+    if (!bulkAddRow({date:ds, startTime:st, endTime:et, note:$('bk-note').value.trim()})) break;
+    added++;
+  }
+  S.bulk.sort((a, b) => (a.date + a.startTime).localeCompare(b.date + b.startTime));
+  renderBulk();
+  toast(added ? `เพิ่ม ${added} รายการ${skipped ? ` (ข้ามที่มีอยู่แล้ว ${skipped})` : ''} — ตรวจและแก้เวลาแต่ละวันได้ก่อนบันทึก` : 'ไม่มีวันที่ตรงเงื่อนไข', added ? 'ok' : 'error');
+}
+async function bulkSave(){
+  const rows = S.bulk || [];
+  if (!rows.length) return;
+  rows.forEach(r => delete r.serverErr);
+  const bad = rows.filter(r => bulkCheck(r));
+  if (bad.length){ renderBulk(); return toast(`มี ${bad.length} แถวที่ต้องแก้ก่อนบันทึก`, 'error'); }
+  const payload = rows.map(r => ({date:r.date, startTime:r.startTime, endTime:r.endTime, note:(r.note || '').trim()}));
+  if (isOffline()){   // no network: every row goes to the device queue and is sent later, one by one
+    payload.forEach(p => oqAdd(p));
+    S.bulk = []; renderBulk(); renderOTTable();
+    return toast(`ออฟไลน์ — เก็บ ${payload.length} รายการไว้ในเครื่องแล้ว จะส่งอัตโนมัติเมื่อกลับมาออนไลน์`);
+  }
+  S.bulkReq = S.bulkReq || 'b' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  await busy(async () => {
+    try {
+      const r = await api('saveOTBatch', payload, S.bulkReq);
+      if (r.data) S.ot = r.data;
+      S.bulk = []; S.bulkReq = null;
+      toast(r.message); renderBulk(); renderPresets(); renderOTTable();
+    } catch(e){
+      const errs = e.result && e.result.errors;
+      if (errs){
+        S.bulkReq = null;   // nothing was written: the corrected batch is a new request
+        errs.forEach(x => { if (rows[x.index]) rows[x.index].serverErr = x.message; });
+        renderBulk();
+      }
+      throw e;
+    }
+  });
 }
 
 function queueOT(p){
@@ -3512,6 +3670,11 @@ const ACTIONS = {
   'scroll': d => $(d.target).scrollIntoView({behavior:'smooth', block:'start'}),
   'period': d => { S.period = Math.min(0, S.period + +d.dir); loadDashboard(); },
   'dash-mode': d => { setDashMode(d.v); loadDashboard(); },
+  'ot-mode': d => setOTMode(d.v), 'bulk-gen': bulkGenerate, 'bulk-save': bulkSave,
+  'bulk-add': () => { const last = S.bulk[S.bulk.length - 1]; if (bulkAddRow({startTime:(last && last.startTime) || $('bk-start').value, endTime:(last && last.endTime) || $('bk-end').value})) renderBulk(); },
+  'bulk-del': d => { S.bulk = S.bulk.filter(r => r.key !== d.key); renderBulk(); },
+  'bulk-clear': () => { S.bulk = []; S.bulkReq = null; renderBulk(); },
+  'bulk-preset': d => { $('bk-start').value = d.s; $('bk-end').value = d.e; },
   'year-nav': d => { S.year = Math.min(new Date().getFullYear(), Math.max(S.keptFrom, (S.year || new Date().getFullYear()) + +d.dir)); loadYear(); },
   'export-year': exportYear,
   'att-mine': () => { S.attTarget = null; loadAttendance(); },
@@ -3578,6 +3741,14 @@ document.addEventListener('click', e => {
 document.addEventListener('input', e => {
   const t = e.target;
   if (t.id === 'set-bonus-levels' || t.id === 'set-bonus-cap') renderBonusPreview();
+  if (t.dataset.bkF){
+    const tr = t.closest('[data-bk]'), r = tr && (S.bulk || []).find(x => x.key === tr.dataset.bk);
+    if (r){
+      r[t.dataset.bkF] = t.value; delete r.serverErr; S.bulkReq = null;
+      (S.bulk || []).forEach(o => { const row = document.querySelector(`[data-bk="${o.key}"] .bk-calc`); if (row) row.innerHTML = bulkCalcCell(o); });
+      renderBulkSum();
+    }
+  }
   if (t.classList.contains('empid-input')){
     let v = t.value.replace(/\D/g, '').slice(0, 8);
     if (v.length > 4) v = v.slice(0, 4) + '-' + v.slice(4);

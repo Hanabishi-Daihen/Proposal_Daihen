@@ -1473,6 +1473,21 @@ function storeWrite_(kind, empId, id, year, build) {
   return nid;
 }
 
+/** Append several rows of ONE person to one year sheet in a single setValues (bulk OT). Must run inside withLock_. */
+function storeAppendMany_(kind, empId, year, builders) {
+  const name = STORE[kind].prefix + year, sh = storeSheet_(kind, year), created = nowStr_();
+  patchPerson_(kind, name, empId, '', null);                       // load the current slice before the write
+  const rows = builders.map(b => b(newId_(year), created));
+  const start = sh.getLastRow() + 1;
+  WROTE_ = true;
+  ensureRows_(sh, start + rows.length - 1);
+  const rg = sh.getRange(start, 1, rows.length, rows[0].length);
+  setTextFormat_(rg);
+  rg.setValues(rows.map(r => r.map(v => (v === null || v === undefined) ? '' : String(v))));
+  rows.forEach(r => patchPerson_(kind, name, empId, r[0], r));
+  return rows.map(r => r[0]);
+}
+
 function storeDelete_(kind, empId, id) {
   const loc = storeLocate_(kind, empId, id), name = loc.sh.getName();
   patchPerson_(kind, name, empId, '', null);
@@ -1559,6 +1574,55 @@ function writeOT_(emp, id, payload, reqId) {
   });
   res.data = otList_(emp);   // outside the lock: other people's saves don't wait for this (served from the new cache)
   return res;
+}
+
+/**
+ * Several OT entries at once (catching up on days the user forgot to record).
+ * Every row is checked first — retention, OT hours, overlap with saved OT AND with the other rows of the
+ * batch. If any row fails NOTHING is written and the reply lists each failing row (index + reason), so the
+ * user fixes those and sends again — never half a batch. Rows are appended in one block per year.
+ * reqId: a resend of the same batch (double click, network retry) is answered without writing twice.
+ */
+const OT_BATCH_MAX = 31;
+function saveOTBatch(token, rows, reqId) {
+  return api_(() => {
+    const emp = requireUser_(token);
+    if (!Array.isArray(rows) || !rows.length) throw new Error('ไม่มีรายการที่จะบันทึก');
+    if (rows.length > OT_BATCH_MAX) throw new Error('บันทึกได้ครั้งละไม่เกิน ' + OT_BATCH_MAX + ' รายการ');
+    const clean = rows.map(p => { try { return cleanOT_(p); } catch (e) { return { err: e.message }; } });
+    const reqKey = reqId ? 'otreq_' + emp.empId + '_' + safeStr_(reqId).slice(0, 40) : '';
+    const res = withLock_(() => {
+      if (reqKey && cache_().get(reqKey)) return { success: true, duplicate: true, count: 0, message: 'รายการชุดนี้บันทึกไว้แล้ว' };
+      forgetPerson_(emp.empId);
+      const s = readSettings_(), hol = getHolidaySet_(), saved = {}, accepted = [], errors = [];
+      clean.forEach((row, i) => {
+        try {
+          if (row.err) throw new Error(row.err);
+          checkRetention_(row.date);
+          const comp = computeOTForRow_(row, emp, s, hol);
+          if (!(comp.hours > 0)) throw new Error(comp.inWorkHours > 0 ? WORK_HOURS_MSG : 'ช่วงเวลานี้ไม่มีชั่วโมง OT (เช่น ช่วงพัก 12:00–13:00 หรือ 16:45–17:05)');
+          const y = +row.date.slice(0, 4);
+          const dup = otOverlap_(saved[y] || (saved[y] = readOTRows_(emp.empId, [y])), row, '');
+          if (dup) throw new Error('เวลาซ้อนกับรายการที่บันทึกไว้แล้ว ' + dup.startTime + '–' + dup.endTime);
+          const twin = otOverlap_(accepted.map(a => Object.assign({ id: 'b' + a.index }, a.row)), row, '');
+          if (twin) throw new Error('เวลาซ้อนกับอีกแถวในชุดนี้ (' + twin.startTime + '–' + twin.endTime + ')');
+          accepted.push({ index: i, row, comp });
+        } catch (e) { errors.push({ index: i, message: e.message }); }
+      });
+      if (errors.length) return { success: false, errors,
+        message: 'มี ' + errors.length + ' รายการที่บันทึกไม่ได้ ยังไม่ได้บันทึกรายการใดเลย — แก้แถวที่แจ้งแล้วกดบันทึกอีกครั้ง' };
+      const byYear = {};
+      accepted.forEach(a => (byYear[a.row.date.slice(0, 4)] = byYear[a.row.date.slice(0, 4)] || []).push(a));
+      Object.keys(byYear).forEach(y => storeAppendMany_('OT', emp.empId, y, byYear[y].map(a => (nid, created) =>
+        [nid, emp.empId, a.row.date, a.row.startTime, a.row.endTime, a.comp.hours, a.comp.otValue, a.row.note, created, nowStr_()])));
+      if (reqKey) cache_().put(reqKey, '1', 21600);
+      const hours = round2_(accepted.reduce((t, a) => t + a.comp.hours, 0)), value = round2_(accepted.reduce((t, a) => t + a.comp.otValue, 0));
+      return { success: true, count: accepted.length, hours, value,
+        message: 'บันทึก OT ' + accepted.length + ' รายการแล้ว · รวม ' + hours + ' ชม. ≈ ' + value.toLocaleString() + ' บาท' };
+    });
+    if (res.success) res.data = otList_(emp);   // outside the lock
+    return res;
+  });
 }
 
 function saveOT(token, payload) {
