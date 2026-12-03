@@ -166,6 +166,78 @@
     .seg button{padding:7px 16px;border-radius:var(--pill);font-size:14px;letter-spacing:-.224px;color:var(--ink-80)}
     .seg button.on{background:var(--canvas);color:var(--ink);font-weight:600;box-shadow:0 0 0 1px var(--hairline)}
     .seg button[disabled]{opacity:.4;cursor:not-allowed}
+    /* ── Attendance timeline ── */
+    .att-nav{display:flex;align-items:center;justify-content:center;gap:12px;margin-bottom:20px}
+    .att-pills{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:24px}
+    .att-pill{display:inline-flex;align-items:center;gap:8px;padding:8px 14px;border-radius:var(--pill);background:var(--canvas);
+      box-shadow:0 0 0 1px var(--hairline);font-size:14px;letter-spacing:-.224px;color:var(--ink-80);cursor:pointer}
+    .att-pill b{font-size:17px;color:var(--ink);font-variant-numeric:tabular-nums}
+    .att-pill small{color:var(--ink-48);font-size:12px}
+    .att-pill .dot{width:8px;height:8px;border-radius:50%;background:var(--ink-48)}
+    .att-pill.zero{opacity:.45}
+    .att-pill.on{background:var(--ink);color:#fff;box-shadow:none}
+    .att-pill.on b,.att-pill.on small{color:#fff}
+    .dot.ok{background:var(--primary)} .dot.warn{background:#c25700} .dot.half{background:#8e8e93}
+    .dot.bad{background:var(--danger)} .dot.leave{background:#5e5ce6} .dot.ot{background:#248a3d}
+    .att-legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:12px;color:var(--ink-48);margin:-4px 0 14px}
+    .att-legend span{display:inline-flex;align-items:center;gap:6px}
+    .att-legend .lg{display:inline-block;width:18px;height:8px;border-radius:4px}
+    .lg.shift{background:var(--parchment);box-shadow:inset 0 0 0 1px var(--hairline)} .lg.bar{background:var(--primary)}
+    .lg.late{background:#c25700} .lg.ot{background:#248a3d} .lg.otw{background:#fff;box-shadow:inset 0 0 0 2px var(--danger)}
+    .att-row,.att-axis{display:grid;grid-template-columns:64px minmax(0,1fr) 128px 190px;gap:16px;align-items:center}
+    .att-axis{position:sticky;top:44px;z-index:2;background:var(--canvas);padding:6px 0;border-bottom:1px solid var(--hairline)}
+    .att-axis .att-track{height:16px;background:none;box-shadow:none;overflow:visible}
+    .att-axis .hr{position:absolute;transform:translateX(-50%);font-size:11px;color:var(--ink-48);font-variant-numeric:tabular-nums}
+    .att-row{padding:10px 0;border-bottom:1px solid var(--divider)}
+    .att-week{font-size:12px;font-weight:600;color:var(--ink-48);padding:16px 0 4px;letter-spacing:-.12px}
+    .att-date{display:flex;align-items:baseline;gap:6px}
+    .att-date b{font-size:22px;font-weight:600;font-variant-numeric:tabular-nums;min-width:28px}
+    .att-date span{font-size:13px;color:var(--ink-48)}
+    .att-track{position:relative;height:22px;border-radius:6px;background:var(--pearl);overflow:hidden}
+    .att-track i{position:absolute;top:0;bottom:0}
+    .att-track .shift{background:var(--parchment);box-shadow:inset 0 0 0 1px var(--hairline);border-radius:4px}
+    .att-track .lunch{background:repeating-linear-gradient(135deg,transparent 0 3px,rgba(0,0,0,.06) 3px 5px)}
+    .att-track .gl{width:1px;background:rgba(0,0,0,.05)}
+    .att-track .bar{top:5px;bottom:5px;border-radius:6px;background:var(--primary)}
+    .att-track .bar.open{background:repeating-linear-gradient(90deg,var(--primary) 0 4px,transparent 4px 8px);opacity:.6}
+    .att-track .late{top:5px;bottom:5px;min-width:6px;background:#c25700;border-radius:6px;opacity:.85}
+    .att-track .ot{top:auto;bottom:1px;height:5px;border-radius:3px;background:#248a3d}
+    .att-track .ot.warn{background:#fff;box-shadow:inset 0 0 0 2px var(--danger);height:7px}
+    .att-track .sw{top:2px;bottom:2px;width:2px;margin-left:-1px;border-radius:1px;background:var(--ink)}
+    .att-track .msg{position:static;display:flex;align-items:center;justify-content:center;height:100%;font-size:12px;color:var(--ink-48);font-style:normal}
+    .att-times{font-size:15px;font-variant-numeric:tabular-nums;white-space:nowrap}
+    .att-times small{display:block;font-size:12px;color:var(--ink-48)}
+    .att-status{display:flex;flex-wrap:wrap;gap:4px 6px;align-items:center;font-size:12px}
+    .att-status .ot-txt{color:#248a3d;font-weight:600}
+    .att-status .ot-txt.warn{color:var(--danger)}
+    .tag.warn{background:rgba(194,87,0,.1);color:#a34a00}
+    .tag.purple{background:rgba(94,92,230,.1);color:#4b49c8}
+    .att-row.off{opacity:.55}
+    .att-row.off .att-track{background:repeating-linear-gradient(135deg,var(--pearl) 0 6px,var(--parchment) 6px 12px)}
+    .att-row.nodata .att-track{background:none;box-shadow:inset 0 0 0 1px dashed var(--hairline)}
+    .att-row.is-bad .att-track{box-shadow:inset 0 0 0 1px rgba(215,0,21,.35)}
+    .att-row.today .att-date b{color:var(--primary)}
+    .att-empty{padding:40px 0;text-align:center;color:var(--ink-48)}
+    .att-months{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+    .att-month{display:block;width:100%;text-align:left;padding:18px;border-radius:18px;background:var(--canvas);box-shadow:0 0 0 1px var(--hairline);cursor:pointer}
+    .att-month:hover{box-shadow:0 0 0 2px var(--primary)}
+    .att-month h4{font-size:17px;font-weight:600;margin-bottom:10px}
+    .att-month .kv{display:flex;justify-content:space-between;font-size:13px;color:var(--ink-80);padding:2px 0}
+    .att-month .kv b{font-variant-numeric:tabular-nums}
+    .att-month .kv.bad b{color:var(--danger)} .att-month .kv.warn b{color:#a34a00}
+    @media (max-width:833px){
+      .att-row,.att-axis{grid-template-columns:52px minmax(0,1fr) 112px;grid-template-areas:"d t m" ". s s"}
+      .att-date{grid-area:d} .att-track{grid-area:t} .att-times{grid-area:m} .att-status{grid-area:s}
+      .att-axis > div:nth-child(3),.att-axis > div:nth-child(4){display:none}
+      .att-months{grid-template-columns:repeat(2,1fr)}
+    }
+    @media (max-width:734px){
+      .att-axis{display:none}
+      .att-row{grid-template-columns:auto 1fr;grid-template-areas:"d s" "t t" "m m";gap:6px 12px}
+      .att-date{grid-area:d} .att-status{grid-area:s;justify-content:flex-end} .att-track{grid-area:t} .att-times{grid-area:m;display:flex;gap:10px;align-items:baseline}
+      .att-times small{display:inline}
+      .att-pills{gap:6px} .att-pill{padding:6px 11px;font-size:13px} .att-pill b{font-size:15px}
+    }
     #bulk-table{table-layout:fixed}
     #bulk-table th:nth-child(1){width:24%} #bulk-table th:nth-child(2),#bulk-table th:nth-child(3){width:16%}
     #bulk-table th:nth-child(4){width:16%} #bulk-table th:nth-child(6){width:44px}
@@ -939,22 +1011,19 @@
       <span id="att-viewing-text"></span>
       <button class="btn btn-secondary subnav-cta" data-act="att-mine">ดูของฉัน</button>
     </div>
-    <div class="tile parchment center">
+    <div class="tile parchment center att-head">
       <div class="wrap">
-        <div class="toolbar" style="justify-content:center;margin-bottom:24px">
-          <select id="att-year" class="input sm" aria-label="ปี"></select>
-          <select id="att-month" class="input sm" aria-label="เดือน"></select>
+        <div class="att-nav">
+          <button class="btn-icon" data-act="att-step" data-dir="-1" id="att-prev" aria-label="เดือนก่อน"><i class="fa-solid fa-chevron-left"></i></button>
+          <div class="toolbar">
+            <select id="att-year" class="input sm" aria-label="ปี"></select>
+            <select id="att-month" class="input sm" aria-label="เดือน"></select>
+          </div>
+          <button class="btn-icon" data-act="att-step" data-dir="1" id="att-next" aria-label="เดือนถัดไป"><i class="fa-solid fa-chevron-right"></i></button>
         </div>
         <h1 class="t-display" id="att-title">—</h1>
         <p class="t-tagline muted" style="font-weight:400;margin-top:10px" id="att-sub"></p>
-      </div>
-    </div>
-    <div class="tile tight">
-      <div class="wrap grid grid-4">
-        <div class="card"><div class="stat-label">มาทำงาน</div><div class="stat-value num" id="att-work">—</div><div class="stat-sub" id="att-work-sub">วัน</div></div>
-        <div class="card"><div class="stat-label">เข้าสาย</div><div class="stat-value num" id="att-late">—</div><div class="stat-sub" id="att-late-sub">—</div></div>
-        <div class="card"><div class="stat-label">ครึ่งวัน</div><div class="stat-value num" id="att-half">—</div><div class="stat-sub">ครั้ง</div></div>
-        <div class="card"><div class="stat-label">ไม่พบการตอกบัตร</div><div class="stat-value num" id="att-absent">—</div><div class="stat-sub" id="att-absent-sub">—</div></div>
+        <div class="att-pills" id="att-pills" role="group" aria-label="กรองตามสถานะ"></div>
       </div>
     </div>
     <div class="tile dark" id="att-chart-tile">
@@ -966,13 +1035,20 @@
     <div class="tile">
       <div class="wrap">
         <div class="row-head">
-          <h3 class="t-tagline">รายวัน</h3>
+          <h3 class="t-tagline" id="att-list-title">รายวัน</h3>
           <div class="toolbar">
-            <select id="att-filter" class="input sm" aria-label="กรอง"><option value="">ทุกวัน</option><option value="issue">เฉพาะที่ผิดปกติ</option></select>
             <button class="btn btn-pearl" data-act="export-att"><i class="fa-solid fa-download"></i> CSV</button>
           </div>
         </div>
-        <table class="tbl" id="att-table"></table>
+        <div class="att-legend" id="att-legend">
+          <span><i class="lg shift"></i>เวลางาน 07:45–16:45</span>
+          <span><i class="lg bar"></i>ตอกบัตรเข้า–ออก</span>
+          <span><i class="lg late"></i>สาย / ออกก่อน</span>
+          <span class="own-only"><i class="lg ot"></i>OT ที่บันทึก</span>
+          <span class="own-only"><i class="lg otw"></i>OT ไม่ตรงกับบัตร</span>
+        </div>
+        <div class="att-list" id="att-list"></div>
+        <div class="att-months hidden" id="att-months"></div>
       </div>
     </div>
   </section>
@@ -3030,58 +3106,180 @@ function renderAttendance(r){
   const other = !!S.attTarget;
   $('att-viewing').classList.toggle('hidden', !other);
   if (other) $('att-viewing-text').innerHTML = `<b>กำลังดูข้อมูลของ ${esc(r.name || r.empId)}</b><br/>${esc(r.empId)} · รหัสบัตร ${esc(r.code)}`;
-  const period = r.month === 'all' ? `ปี ${r.year + 543}` : `${TH_MF[r.month - 1]} ${r.year + 543}`;
-  $('att-title').textContent = period;
-  $('att-sub').textContent = r.pendingMigration ? 'ข้อมูลตอกบัตรยังไม่ได้ย้ายเข้าระบบ — ผู้ดูแลระบบต้องกด "ย้ายข้อมูล" ที่เมนู ผู้ดูแลระบบ → ตอกบัตร'
+  const yearView = r.month === 'all';
+  $('att-title').textContent = yearView ? `ปี ${r.year + 543}` : `${TH_MF[r.month - 1]} ${r.year + 543}`;
+  $('att-sub').textContent = r.pendingMigration ? 'ข้อมูลตอกบัตรยังไม่ได้ย้ายเข้าระบบ — ผู้ดูแลระบบต้องกด "ย้ายข้อมูล" ที่เมนู ผู้ดูแลระบบ → ข้อมูลตอกบัตร'
     : !r.hasData ? `ไม่พบข้อมูลตอกบัตรของรหัสบัตร ${r.code}`
     : r.lastDate ? `ข้อมูลตอกบัตรล่าสุดถึง ${fmtDate(r.lastDate)}` : '';
-  const st = r.stats;
-  $('att-work').textContent = st.workDays;
-  $('att-work-sub').textContent = st.holidayWork ? `วัน · ทำงานวันหยุด ${st.holidayWork} วัน` : 'วัน';
-  $('att-late').textContent = st.late;
-  $('att-late-sub').textContent = st.late ? `ครั้ง · รวม ${st.lateMin} นาที` : 'ครั้ง';
-  $('att-half').textContent = st.halfDay;
-  $('att-absent').textContent = st.absent;
-  $('att-absent-sub').textContent = `วัน${st.leave ? ` · ลา ${st.leave} วัน` : ''}${st.single ? ` · บัตรไม่ครบ ${st.single}` : ''}`;
-  renderAttTable();
+  // month arrows: not before the first kept year, not after this month
+  const y = +$('att-year').value, m = $('att-month').value, now = new Date();
+  $('att-prev').disabled = yearView ? y <= S.keptFrom : (y <= S.keptFrom && +m <= 1);
+  $('att-next').disabled = yearView ? y >= now.getFullYear() : (y >= now.getFullYear() && +m >= now.getMonth() + 1);
+  if (!ATT_GROUPS.some(g => g.key === S.attFilter)) S.attFilter = '';
+  renderAttPills();
+  renderAttList();
 
-  const yearView = r.month === 'all' && r.monthly.length > 0;
-  $('att-chart-tile').classList.toggle('hidden', !yearView);
-  if (yearView && typeof Chart !== 'undefined'){
+  $('att-chart-tile').classList.toggle('hidden', !(yearView && r.monthly.length));
+  if (yearView && r.monthly.length) whenChart('att', () => {
     S.charts.att && S.charts.att.destroy();
     const o = chartBase();
     o.scales.x.stacked = true; o.scales.y.stacked = true;
     o.scales.y.ticks.stepSize = 5;
-    const L = r.monthly.map(m => TH_M[+m.month.slice(5) - 1]);
+    const L = r.monthly.map(x => TH_M[+x.month.slice(5) - 1]);
     S.charts.att = new Chart($('chart-att'), {type:'bar', data:{labels:L, datasets:[
-      {label:'ปกติ', data:r.monthly.map(m => m.workDays - m.late - m.halfDay), backgroundColor:'#2997ff', borderRadius:4, maxBarThickness:36},
-      {label:'สาย', data:r.monthly.map(m => m.late), backgroundColor:'#ffffff', borderRadius:4, maxBarThickness:36},
-      {label:'ครึ่งวัน', data:r.monthly.map(m => m.halfDay), backgroundColor:'#cccccc', borderRadius:4, maxBarThickness:36},
-      {label:'ไม่พบการตอกบัตร', data:r.monthly.map(m => m.absent), backgroundColor:'#7a7a7a', borderRadius:4, maxBarThickness:36}
+      {label:'ปกติ', data:r.monthly.map(x => x.workDays - x.late - x.halfDay), backgroundColor:'#2997ff', borderRadius:4, maxBarThickness:36},
+      {label:'สาย', data:r.monthly.map(x => x.late), backgroundColor:'#ffffff', borderRadius:4, maxBarThickness:36},
+      {label:'ครึ่งวัน', data:r.monthly.map(x => x.halfDay), backgroundColor:'#cccccc', borderRadius:4, maxBarThickness:36},
+      {label:'ไม่พบการตอกบัตร', data:r.monthly.map(x => x.absent), backgroundColor:'#7a7a7a', borderRadius:4, maxBarThickness:36}
     ]}, options:o});
-  }
+  });
 }
 
-function renderAttTable(){
+/* ── Attendance: status groups = the filter pills ── */
+const ATT_GROUPS = [
+  {key:'', label:'ทั้งหมด', dot:'', kinds:null},
+  {key:'normal', label:'ปกติ', dot:'ok', kinds:['normal', 'holiday-work']},
+  {key:'late', label:'สาย', dot:'warn', kinds:['late'], late:true},
+  {key:'early', label:'ออกก่อน', dot:'warn', kinds:['early']},
+  {key:'half', label:'ครึ่งวัน', dot:'half', kinds:['half-am', 'half-pm']},
+  {key:'single', label:'บัตรไม่ครบ', dot:'bad', kinds:['single']},
+  {key:'absent', label:'ไม่พบบัตร', dot:'bad', kinds:['absent']},
+  {key:'leave', label:'ลา', dot:'leave', kinds:['leave'], leave:true},
+  {key:'ot', label:'มี OT', dot:'ot', own:true}
+];
+const ATT_KIND = {
+  normal:['', 'ปกติ'], 'holiday-work':['blue', 'ทำงานวันหยุด'], late:['warn', ''], early:['warn', 'ออกก่อนเวลา'],
+  'half-am':['outline', 'ครึ่งวันเช้า'], 'half-pm':['outline', 'ครึ่งวันบ่าย'], single:['red', ''], absent:['red', 'ไม่พบการตอกบัตร'], leave:['purple', '']
+};
+const hmMin = t => t ? +t.slice(0, 2) * 60 + +t.slice(3, 5) : null;
+
+function attOtBy(){
+  const by = {};
+  if (!S.attTarget) S.ot.forEach(o => (by[o.date] = by[o.date] || []).push(o));
+  return by;
+}
+function attInGroup(d, g, otBy){
+  if (!g.kinds && !g.own) return true;
+  if (g.own) return !!(otBy[d.date] && otBy[d.date].length);
+  return g.kinds.includes(d.kind) || (g.late && d.kind === 'single' && d.lateMin > 0) || (g.leave && !!d.leave && d.kind !== 'leave');
+}
+function renderAttPills(){
+  const r = S.attData, otBy = attOtBy(), real = r.days;
+  $('att-pills').innerHTML = ATT_GROUPS.filter(g => !g.own || !S.attTarget).map(g => {
+    const days = real.filter(d => attInGroup(d, g, otBy)), n = days.length;
+    const extra = g.late && n ? `<small>${days.reduce((a, d) => a + (d.lateMin || 0), 0)} น.</small>`
+      : g.own && n ? `<small>${hrs(days.reduce((a, d) => a + otBy[d.date].reduce((x, o) => x + (+o.hours || 0), 0), 0))} ชม.</small>`
+      : !g.key ? '<small>วัน</small>' : '';
+    return `<button type="button" class="att-pill ${S.attFilter === g.key ? 'on' : ''} ${n || !g.key ? '' : 'zero'}" data-act="att-pill" data-k="${g.key}" aria-pressed="${S.attFilter === g.key}">
+      ${g.dot ? `<i class="dot ${g.dot}"></i>` : ''}${g.label} <b>${n}</b>${extra}</button>`;
+  }).join('');
+}
+
+/** Every date of the month up to today: real days from the server + days off / no-data placeholders */
+function attMonthDays(r){
+  const byDate = {}; r.days.forEach(d => byDate[d.date] = d);
+  const out = [], end = r.end < today() ? r.end : today();
+  for (const d = parseD(r.start); ymd(d) <= end; d.setDate(d.getDate() + 1)){
+    const ds = ymd(d);
+    if (byDate[ds]){ out.push(byDate[ds]); continue; }
+    const type = dayTypeOf(ds);
+    out.push({date:ds, dayType:type, kind:type !== 'work' ? 'off' : 'nodata', swipes:[], in:'', out:'', leave:'', lateMin:0,
+      status:type !== 'work' ? DAY_LABEL[type] : (r.lastDate && ds > r.lastDate ? 'ยังไม่มีข้อมูลตอกบัตร' : '—')});
+  }
+  return out.reverse();
+}
+
+function renderAttList(){
   const r = S.attData; if (!r) return;
-  const onlyIssue = $('att-filter').value === 'issue', own = !S.attTarget;
-  const otBy = {};
-  if (own) S.ot.forEach(o => (otBy[o.date] = otBy[o.date] || []).push(o));
-  const days = r.days.filter(d => !onlyIssue || ATT_ISSUE.has(d.kind));
-  $('att-table').innerHTML = days.length
-    ? `<thead><tr><th>วันที่</th><th>เข้า</th><th>ออก</th><th>สถานะ</th><th>ตอกบัตรทั้งหมด</th>${own ? '<th>OT</th>' : ''}</tr></thead><tbody>${days.map(d => {
-        const dt = parseD(d.date);
-        const ot = (otBy[d.date] || []).map(o => `${o.startTime}–${o.endTime}`).join(', ');
-        return `<tr>
-          <td class="main">${fmtDate(d.date)}<span class="sub">วัน${TH_D[dt.getDay()]}${d.dayType !== 'work' ? ' · ' + DAY_LABEL[d.dayType] : ''}</span></td>
-          <td class="num" data-label="เข้า">${d.in || '—'}</td>
-          <td class="num" data-label="ออก">${d.out || '—'}</td>
-          <td data-label="สถานะ">${attTag(d)}${d.leave && d.kind !== 'leave' ? ` <span class="tag blue">${esc(d.leave)}</span>` : ''}</td>
-          <td class="note num ${d.swipes.length > 2 ? '' : 'm-hide'}" data-label="ตอกบัตร">${d.swipes.length ? esc(d.swipes.join(' · ')) : '—'}</td>
-          ${own ? `<td class="note ${ot ? '' : 'm-hide'}" data-label="OT">${ot || '—'}</td>` : ''}
-        </tr>`;
-      }).join('')}</tbody>`
-    : emptyRow(own ? 6 : 5, onlyIssue ? 'ไม่มีวันที่ผิดปกติ' : r.hasData ? 'ไม่มีข้อมูลในช่วงนี้' : 'ยังไม่มีข้อมูลตอกบัตร');
+  const yearView = r.month === 'all';
+  $('att-list').classList.toggle('hidden', yearView);
+  $('att-legend').classList.toggle('hidden', yearView);
+  $('att-months').classList.toggle('hidden', !yearView);
+  $('att-list-title').textContent = yearView ? 'รายเดือน' : 'รายวัน';
+  document.querySelectorAll('#att-legend .own-only').forEach(e => e.classList.toggle('hidden', !!S.attTarget));
+  if (yearView) return renderAttMonths(r);
+
+  const otBy = attOtBy(), g = ATT_GROUPS.find(x => x.key === S.attFilter) || ATT_GROUPS[0];
+  const all = attMonthDays(r), days = S.attFilter ? all.filter(d => d.kind !== 'off' && d.kind !== 'nodata' && attInGroup(d, g, otBy)) : all;
+  if (!days.length){ $('att-list').innerHTML = `<div class="att-empty">${S.attFilter ? `ไม่มีวันที่ "${g.label}" ในเดือนนี้` : r.hasData ? 'ไม่มีข้อมูลในเดือนนี้' : 'ยังไม่มีข้อมูลตอกบัตร'}</div>`; return; }
+
+  // One time axis for the whole month: at least 06:00–20:00, widened to fit every swipe and OT
+  let lo = 6 * 60, hi = 20 * 60;
+  days.forEach(d => {
+    d.swipes.forEach(t => { const m = hmMin(t); lo = Math.min(lo, m - 30); hi = Math.max(hi, m + 30); });
+    (otBy[d.date] || []).forEach(o => { const a = hmMin(o.startTime); let b = hmMin(o.endTime); if (b <= a) b += 1440; lo = Math.min(lo, a - 30); hi = Math.max(hi, b + 30); });
+  });
+  lo = Math.max(0, Math.floor(lo / 120) * 120); hi = Math.min(32 * 60, Math.ceil(hi / 120) * 120);
+  const P = m => ((Math.min(hi, Math.max(lo, m)) - lo) / (hi - lo) * 100).toFixed(2) + '%';
+  const W = (a, b) => ((Math.min(hi, b) - Math.max(lo, a)) / (hi - lo) * 100).toFixed(2) + '%';
+  const seg = (cls, a, b, title) => b > a ? `<i class="${cls}" style="left:${P(a)};width:${W(a, b)}"${title ? ` title="${esc(title)}"` : ''}></i>` : '';
+  const ticks = []; for (let h = lo; h <= hi; h += 120) ticks.push(h);
+  const hh = m => pad(Math.floor(m / 60) % 24);
+  const grid = ticks.slice(1, -1).map(h => `<i class="gl" style="left:${P(h)}"></i>`).join('');
+
+  const axis = `<div class="att-axis" aria-hidden="true"><div></div><div class="att-track">${ticks.map(h => `<span class="hr" style="left:${P(h)}">${hh(h)}:00</span>`).join('')}</div><div></div><div></div></div>`;
+  const todayStr = today();
+  let lastWeek = '';
+  const rows = days.map(d => {
+    const dt = parseD(d.date), ots = otBy[d.date] || [];
+    // week separator (weeks start on Monday)
+    const mon = new Date(dt); mon.setDate(dt.getDate() - ((dt.getDay() + 6) % 7));
+    const wk = ymd(mon), sun = new Date(mon); sun.setDate(mon.getDate() + 6);
+    const sep = !S.attFilter && wk !== lastWeek ? `<div class="att-week">สัปดาห์ ${mon.getDate()} ${TH_M[mon.getMonth()]} – ${sun.getDate()} ${TH_M[sun.getMonth()]}</div>` : '';
+    lastWeek = wk;
+    const off = d.kind === 'off', nodata = d.kind === 'nodata';
+    const inM = hmMin(d.in), outM = hmMin(d.out);
+    let track = grid;
+    if (!off) track += seg('shift', WORK_S, LUNCH_S) + seg('shift', LUNCH_E, WORK_E) + seg('lunch', LUNCH_S, LUNCH_E);
+    if (inM !== null && outM !== null) track += seg('bar', inM, outM, `ตอกบัตร ${d.in} – ${d.out}`);
+    else if (inM !== null) track += seg('bar open', inM < LUNCH_S ? inM : WORK_S, inM < LUNCH_S ? WORK_E : inM, `ตอกบัตรครั้งเดียว ${d.in}`);
+    if (d.kind === 'late' || (d.kind === 'single' && d.lateMin)) track += seg('late', WORK_S, inM, `สาย ${d.lateMin} นาที`);
+    if (d.kind === 'early') track += seg('late', outM, WORK_E, 'ออกก่อนเวลา');
+    track += ots.map(o => { const a = hmMin(o.startTime); let b = hmMin(o.endTime); if (b <= a) b += 1440;
+      return seg('ot' + (o.attWarn ? ' warn' : ''), a, b, `OT ${o.startTime}–${o.endTime}${o.attWarn ? ' · ' + o.attWarn : ''}`); }).join('');
+    track += d.swipes.map(t => `<i class="sw" style="left:${P(hmMin(t))}" title="ตอกบัตร ${t}"></i>`).join('');
+    if (d.kind === 'absent' || d.kind === 'leave' || nodata) track = `<em class="msg">${esc(d.kind === 'leave' ? d.leave : d.status)}</em>`;
+    if (off && !d.swipes.length) track += `<em class="msg">${esc(d.status)}</em>`;
+
+    const span = inM !== null && outM !== null ? outM - inM : 0;
+    const times = d.swipes.length ? `${d.in || '—'} – ${d.out || '—'}<small>${span ? `อยู่ ${Math.floor(span / 60)} ชม. ${span % 60} น.` : 'บัตรไม่ครบ'}${d.swipes.length > 2 ? ` · ตอก ${d.swipes.length} ครั้ง` : ''}</small>` : '';
+    const k = ATT_KIND[d.kind];
+    const status = off || nodata ? '' : (k ? `<span class="tag ${k[0]}">${esc(k[1] || d.status)}</span>` : '')
+      + (d.leave && d.kind !== 'leave' ? `<span class="tag purple">${esc(d.leave)}</span>` : '')
+      + ots.map(o => `<span class="ot-txt ${o.attWarn ? 'warn' : ''}" title="${esc(o.attWarn || '')}">${o.attWarn ? '<i class="fa-solid fa-triangle-exclamation"></i> ' : ''}OT ${o.startTime}–${o.endTime}</span>`).join('');
+    const bad = ['absent', 'single'].includes(d.kind) || ots.some(o => o.attWarn);
+    return `${sep}<div class="att-row ${off ? 'off' : ''} ${nodata ? 'nodata' : ''} ${bad ? 'is-bad' : ''} ${d.date === todayStr ? 'today' : ''}">
+      <div class="att-date"><b>${dt.getDate()}</b><span>${TH_DS[dt.getDay()]}</span></div>
+      <div class="att-track">${track}</div>
+      <div class="att-times num">${times}</div>
+      <div class="att-status">${status}</div></div>`;
+  }).join('');
+  $('att-list').innerHTML = axis + rows;
+}
+
+/** Year view: one card per month — click to open that month */
+function renderAttMonths(r){
+  $('att-months').innerHTML = r.monthly.length ? r.monthly.map(x => {
+    const m = +x.month.slice(5);
+    const kv = (label, v, cls = '') => `<div class="kv ${v ? cls : ''}"><span>${label}</span><b>${v}</b></div>`;
+    return `<button type="button" class="att-month" data-act="att-open-month" data-m="${m}">
+      <h4>${TH_MF[m - 1]}</h4>${kv('มาทำงาน', x.workDays)}${kv('สาย', x.late ? `${x.late} · ${x.lateMin} น.` : 0, 'warn')}
+      ${kv('ครึ่งวัน', x.halfDay)}${kv('ไม่พบบัตร', x.absent, 'bad')}${kv('บัตรไม่ครบ', x.single, 'bad')}${kv('ลา', x.leave)}</button>`;
+  }).join('') : '<div class="att-empty">ไม่มีข้อมูลในปีนี้</div>';
+}
+const WORK_S = 465, WORK_E = 1005, LUNCH_S = 720, LUNCH_E = 780;   // 07:45 16:45 12:00 13:00 (same as Code.gs)
+
+/** ‹ › : previous / next month (or year in the year view) */
+function attStep(dir){
+  const ys = $('att-year'), ms = $('att-month');
+  if (ms.value === 'all'){ ys.value = +ys.value + dir; }
+  else {
+    let m = +ms.value + dir, y = +ys.value;
+    if (m < 1){ m = 12; y--; } if (m > 12){ m = 1; y++; }
+    if (![...ys.options].some(o => +o.value === y)) return;
+    ys.value = y; ms.value = m;
+  }
+  loadAttendance();
 }
 
 function exportAtt(){
@@ -3678,6 +3876,9 @@ const ACTIONS = {
   'year-nav': d => { S.year = Math.min(new Date().getFullYear(), Math.max(S.keptFrom, (S.year || new Date().getFullYear()) + +d.dir)); loadYear(); },
   'export-year': exportYear,
   'att-mine': () => { S.attTarget = null; loadAttendance(); },
+  'att-pill': d => { S.attFilter = S.attFilter === d.k ? '' : d.k; renderAttPills(); renderAttList(); },
+  'att-step': d => attStep(+d.dir),
+  'att-open-month': d => { $('att-month').value = d.m; S.attFilter = ''; loadAttendance(); window.scrollTo({top:0, behavior:'smooth'}); },
   'export-att': exportAtt, 'export-aa': exportAttReport,
   'aa-upload': uploadTaf, 'aa-migrate': migrateAttData,
   'aa-view': () => viewEmployeeAttendance($('aa-search').value.trim()),
@@ -3772,7 +3973,6 @@ document.addEventListener('change', e => {
   if (id === 'hol-year' || id === 'hol-filter') renderHolidays();
   if (id === 'h-off' || id === 'h-work') holDateHints();
   if (id === 'att-year' || id === 'att-month') loadAttendance();
-  if (id === 'att-filter') renderAttTable();
   if (id === 'tax-year') loadTax();
   if (id === 'tx-spouse'){ S.taxDirty = true; renderTax(); }
   if (id === 'aa-month') loadAttReport();
