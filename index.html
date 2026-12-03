@@ -121,7 +121,7 @@
     .grid-2{grid-template-columns:repeat(2,minmax(0,1fr))}
     .grid-4{grid-template-columns:repeat(4,minmax(0,1fr))}
     .stat-label{font-size:14px;letter-spacing:-.224px;color:var(--ink-48)}
-    .stat-value{font-family:var(--font-display);font-size:34px;font-weight:600;line-height:1.2;letter-spacing:-.374px;margin:6px 0 2px;word-break:break-word}
+    .stat-value{font-family:var(--font-display);font-size:clamp(22px, 2.6vw, 34px);font-weight:600;line-height:1.2;letter-spacing:-.374px;margin:6px 0 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     .stat-sub{font-size:14px;letter-spacing:-.224px;color:var(--ink-48)}
     .card-title{margin-bottom:16px}
 
@@ -1128,7 +1128,7 @@
             <div class="form-section">รอบเงินเดือน</div>
             <div class="field"><label for="set-period">วันเริ่มรอบ (1–28)</label><input type="number" id="set-period" class="input" min="1" max="28"/><span class="hint">15 = รอบ 15 → 14 ของเดือนถัดไป</span></div>
             <div class="form-section">เบี้ยขยันและวันลา</div>
-            <div class="field"><label for="set-bonus-levels">ระดับเบี้ยขยัน</label><input type="text" id="set-bonus-levels" class="input" placeholder="200,400,600,800"/><span class="hint">ขั้นบันได: เดือนที่ไม่ลา เดือนถัดไปขึ้นทีละขั้น</span></div>
+            <div class="field"><label for="set-bonus-levels">ระดับเบี้ยขยัน</label><input type="text" id="set-bonus-levels" class="input" placeholder="200,400,600,800"/><span class="hint" id="set-bonus-preview">ไม่ต้องใส่ 0 — เดือนหลังลาได้ 0 อยู่แล้ว</span></div>
             <div class="field"><label for="set-bonus-cap">เพดานเบี้ยขยัน</label><input type="number" id="set-bonus-cap" class="input" min="0"/></div>
             <div class="field full"><span class="label">ประเภทลาที่ไม่ตัดเบี้ยขยัน</span><div class="chips" id="set-bonus-excl"></div><span class="hint">ลาประเภทอื่น (รวมลาครึ่งวัน) ในเดือนไหน → เบี้ยขยันของเงินเดือนเดือนถัดไปได้ 0 แล้วเริ่มขั้นแรกใหม่</span></div>
             <div class="field full"><span class="label">ประเภทลาที่หักจากสิทธิ์ลาพักผ่อน</span><div class="chips" id="set-annual-types"></div></div>
@@ -3374,6 +3374,7 @@ function loadSettings(){
     Object.entries(SET_CHIPS).forEach(([id, k]) => S.settingsDraft[k] = new Set(csvList(s.data[k])));
     Object.entries(SET_FIELDS).forEach(([id, k]) => $(id).value = s.data[k] ?? '');
     renderSettingChips();
+    renderBonusPreview();
     $('audit-table').innerHTML = a.data.length
       ? `<thead><tr><th>เวลา</th><th>ผู้ใช้</th><th>การกระทำ</th><th>รายละเอียด</th></tr></thead><tbody>${a.data.map(x => `<tr>
           <td class="main num">${esc(x.time)}</td><td data-label="ผู้ใช้">${esc(x.actor)}</td><td data-label="การกระทำ"><span class="tag">${esc(x.action)}</span></td><td class="note" data-label="รายละเอียด">${esc(x.detail) || '—'}</td></tr>`).join('')}</tbody>`
@@ -3409,6 +3410,15 @@ function renderStorage(st){
 async function storageAction(fn, confirmOpts){
   if (confirmOpts && !await dialog(confirmOpts)) return;
   await busy(async () => { const r = await api(fn); toast(r.message); renderStorage(r); S.otStale = true; });
+}
+
+/** Shows the ladder the levels field produces, the same way the server reads it (0 dropped, sorted) */
+function renderBonusPreview(){
+  const lv = [...new Set(csvList($('set-bonus-levels').value).map(Number).filter(n => !isNaN(n) && n > 0))].sort((a, b) => a - b);
+  const cap = +$('set-bonus-cap').value || 0, show = n => (cap > 0 ? Math.min(cap, n) : n).toLocaleString('th-TH');
+  $('set-bonus-preview').textContent = lv.length
+    ? `ลำดับ: ลา → 0 → ${lv.map(show).join(' → ')} (ไม่ต้องใส่ 0 เอง)`
+    : 'กรุณาใส่อย่างน้อย 1 ขั้น เช่น 200,400,600,800';
 }
 
 function renderSettingChips(){
@@ -3567,6 +3577,7 @@ document.addEventListener('click', e => {
 
 document.addEventListener('input', e => {
   const t = e.target;
+  if (t.id === 'set-bonus-levels' || t.id === 'set-bonus-cap') renderBonusPreview();
   if (t.classList.contains('empid-input')){
     let v = t.value.replace(/\D/g, '').slice(0, 8);
     if (v.length > 4) v = v.slice(0, 4) + '-' + v.slice(4);

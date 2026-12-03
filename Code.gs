@@ -412,6 +412,8 @@ function writeSettings_(payload) {
   if (sd < 1 || sd > 28 || sd % 1) throw new Error('วันเริ่มรอบเงินเดือนต้องเป็น 1–28');
   if (!(+m.salaryDaysPerMonth > 0) || !(+m.hoursPerDay > 0)) throw new Error('จำนวนวัน/ชั่วโมงทำงานต้องมากกว่า 0');
   if (csv_(m.attendanceBonusLevels).some(x => isNaN(+x))) throw new Error('ระดับเบี้ยขยันต้องเป็นตัวเลขคั่นด้วยจุลภาค');
+  m.attendanceBonusLevels = bonusLevels_(m).join(',');   // saved without the 0 step (see bonusLevels_)
+  if (!m.attendanceBonusLevels) throw new Error('กรุณาใส่ระดับเบี้ยขยันอย่างน้อย 1 ขั้นที่มากกว่า 0');
   m.weekendDays = csv_(m.weekendDays).filter(x => /^[0-6]$/.test(x)).join(',');
 
   const sh = getSheet_('settings', ['key', 'value']);
@@ -1807,6 +1809,15 @@ function periodRange_(s, offset) {
   return { start, end, startStr: ymd_(start), endStr: ymd_(end) };
 }
 
+/**
+ * Ladder amounts for clean months 1, 2, 3 … (ascending, no duplicates). 0 is NOT a level: the month after a
+ * leave always pays 0 by itself, so a list like "0,200,400,600" would push every step one month late.
+ */
+function bonusLevels_(s) {
+  return csv_(s.attendanceBonusLevels).map(Number).filter(n => !isNaN(n) && n > 0)
+    .sort((a, b) => a - b).filter((n, i, a) => a.indexOf(n) === i);
+}
+
 /** Start of the pay period that contains ds */
 function periodStartOf_(s, ds) {
   const sd = Math.min(28, Math.max(1, Math.floor(+s.periodStartDay || 15))), d = parseYMD_(ds);
@@ -1828,7 +1839,7 @@ function periodStartOf_(s, ds) {
  */
 function bonusFor_(leaves, s, startStr) {
   const sd = Math.min(28, Math.max(1, Math.floor(+s.periodStartDay || 15)));
-  const levels = csv_(s.attendanceBonusLevels).map(Number).filter(n => !isNaN(n) && n >= 0).sort((a, b) => a - b);
+  const levels = bonusLevels_(s);
   const cap = +s.attendanceBonusCap || 0;
   const amt = i => { const v = i > 0 ? (levels[i - 1] || 0) : 0; return cap > 0 ? Math.min(cap, v) : v; };
   const keep = csv_(s.attendanceKeepTypes);
@@ -2026,7 +2037,7 @@ function getTaxData(token, year) {
         projBonus: bl.bonus,   // future periods: the ladder continues as if no further leave is taken
         base: salaryOn_(emp, p.end) };   // base salary of this period (a raise entered in advance shows up in its periods)
     });
-    const levels = csv_(s.attendanceBonusLevels).map(Number).filter(n => !isNaN(n));
+    const levels = bonusLevels_(s);
     return {
       success: true, year, keptFrom: first, isCurrent: year === now.getFullYear(),
       pay: {   // monthly, gross — all of it is 40(1) income; SSO/PF are deductions, not reductions of income
